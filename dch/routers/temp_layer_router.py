@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import gzip
-import io
 import json
 import os
 import shutil
@@ -15,9 +14,9 @@ from typing import Any, Dict, List, Optional
 import geopandas as gpd
 import mercantile
 import numpy as np
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query,  UploadFile
 from fastapi.responses import Response
-from PIL import Image
+from pyproj import CRS
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -27,7 +26,8 @@ from app.damapql.auth.utils import AuthUtils
 from app.damapql.dch.models import TempLayerInfo
 from app.damapql.dch.services.ingestion.staging_storage import MinioStagingStorage, LocalStagingStorage, StagingStorage
 from app.damapql.dch.utils.mvt_utils import MVTUtils
-from app.damapql.settings import IS_LOCAL, MEDIA_BASE, MINIO_BUCKET_NAME
+from app.damapql.dch_settings import IS_LOCAL,  MINIO_BUCKET_NAME
+from settings import MEDIA_DIR
 from app.damapql.utils.adapters.deps import get_minio_manager, get_sync_session
 from digitalarzengine.io.cog_raster import COGRaster
 from digitalarzengine.io.managers.minio_manager import MinioManager
@@ -57,7 +57,7 @@ def _get_staging_storage(minio_manager: Optional[MinioManager] = None) -> Stagin
 
 
 def _get_local_temp_dir(layer_uuid: str) -> Path:
-    base = Path(MEDIA_BASE) / TEMP_STORAGE_SUBDIR / layer_uuid
+    base = Path(MEDIA_DIR) / TEMP_STORAGE_SUBDIR / layer_uuid
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -137,7 +137,7 @@ def _resolve_cached_artifact(
 
     local_path = storage.get("local_path")
     if not local_path and storage.get("file_path"):
-        local_path = os.path.join(MEDIA_BASE, storage["file_path"].lstrip("/\\"))
+        local_path = os.path.join(MEDIA_DIR, storage["file_path"].lstrip("/\\"))
 
     if not local_path or not os.path.exists(local_path):
         raise HTTPException(status_code=404, detail="Temporary layer artifact not found on storage.")
@@ -166,7 +166,7 @@ def _delete_artifact(
         except Exception as exc:
             da_logger.warning(f"[TempLayer] Failed to delete MinIO object {object_key}: {exc}")
     else:
-        local_dir = Path(MEDIA_BASE) / TEMP_STORAGE_SUBDIR / layer_uuid
+        local_dir = Path(MEDIA_DIR) / TEMP_STORAGE_SUBDIR / layer_uuid
         if local_dir.exists():
             shutil.rmtree(local_dir, ignore_errors=True)
 
@@ -285,7 +285,7 @@ def _render_rgb_composite_tile(
         return cog.read_tile_as_png(x=x, y=y, z=z).getvalue()
 
     try:
-        tile_bounds = mercantile.bounds(x, y, z)
+        tile_bounds = mercantile.bounds((x, y, z,))
         with cog._env:
             with rasterio.open(cog.file_path) as src:
                 b_indices = [
@@ -293,7 +293,7 @@ def _render_rgb_composite_tile(
                     min(max(int(rgb_bands.get("green", 2)), 1), src.count),
                     min(max(int(rgb_bands.get("blue", 3)), 1), src.count),
                 ]
-                dst_bounds = transform_bounds("EPSG:4326", src.crs, *tile_bounds, densify_pts=21)
+                dst_bounds = transform_bounds(CRS.from_string("EPSG:4326"), src.crs, *tile_bounds, densify_pts=21)
                 window = from_bounds(*dst_bounds, transform=src.transform)
 
                 data = src.read(

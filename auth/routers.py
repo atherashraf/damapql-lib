@@ -26,7 +26,7 @@ from starlette import status
 from typing_extensions import Annotated
 
 
-from app.damapql.settings import ACCESS_TOKEN_EXPIRE_MINUTES
+from app.damapql.dch_settings import ACCESS_TOKEN_EXPIRE_MINUTES
 from app.damapql.utils.adapters.deps import get_sync_session
 from app.damapql.utils.crypto import CryptoUtils
 
@@ -35,7 +35,7 @@ from .manager.email_manager import EmailUtils
 from .manager.role_manager import UserRoleManager
 from .models import Profile, Role, User
 from .utils import AuthUtils, oauth2_scheme
-from ..config_registry import UserAOIService
+
 
 auth_router = APIRouter(tags=["auth"])
 
@@ -206,7 +206,6 @@ def login_core(
         )
 
     ensure_login_allowed(user_info)
-    user_info = UserAOIService.attach(user_info)
 
     token = TokenResponse(
         accessToken=AuthUtils.create_access_token(normalized_username),
@@ -420,8 +419,6 @@ def create_user(
 
             user_info = created_user.to_object()
 
-            auth_user_id = user_info.id
-            auth_username = user_info.username
 
     except IntegrityError as exc:
         da_logger.exception(f"Failed to create user: {exc}")
@@ -440,24 +437,6 @@ def create_user(
             detail=f"Failed to create user: {exc}",
         ) from exc
 
-    try:
-        UserAOIService.sync(
-            user_id=auth_user_id,
-            username=auth_username,
-            payload=user_data,
-        )
-    except Exception as exc:
-        da_logger.exception(
-            f"User created, but AOI sync failed: {exc}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=(
-                "User created, but AOI synchronization "
-                f"failed: {exc}"
-            ),
-        ) from exc
-
     background_tasks.add_task(
         EmailUtils.send_email_background,
         normalized_email,
@@ -465,7 +444,7 @@ def create_user(
         email_body,
     )
 
-    return UserAOIService.attach(user_info)
+    return user_info
 
 
 @auth_router.put("/update_user/{username}", response_model=UserInfo)
@@ -610,8 +589,6 @@ def update_user(
             user.save(session=session)
             session.flush()
 
-            auth_user_id = user.id
-            auth_username = user.username
             user_info = user.to_object()
 
     except IntegrityError as exc:
@@ -631,25 +608,7 @@ def update_user(
             detail=f"Failed to update user: {exc}",
         ) from exc
 
-    try:
-        UserAOIService.sync(
-            user_id=auth_user_id,
-            username=auth_username,
-            payload=user_data,
-        )
-    except Exception as exc:
-        da_logger.exception(
-            f"User updated, but AOI sync failed: {exc}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=(
-                "User updated, but AOI synchronization "
-                f"failed: {exc}"
-            ),
-        ) from exc
-
-    return UserAOIService.attach(user_info)
+    return user_info
 
 
 @auth_router.delete("/delete_user/{username}")
@@ -697,7 +656,6 @@ def deactivate_user(
         user.is_verified = False
         user.save(session=session)
 
-    # This is a soft deactivation, so application AOI data is retained.
     return {"detail": "User deactivated successfully."}
 
 
@@ -809,12 +767,7 @@ def get_user_list(
         users = query.all()
         users_info = [user.to_object() for user in users]
 
-    return UserListResponse(
-        users=[
-            UserAOIService.attach(user_info)
-            for user_info in users_info
-        ]
-    )
+    return UserListResponse(users=users_info)
 
 
 @auth_router.post("/set_user_roles")

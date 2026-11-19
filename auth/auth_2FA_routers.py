@@ -34,13 +34,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 
 from app.damapql.auth.dtypes import UserInfo
-from app.damapql.auth.manage.manage_google_authenticator import _normalize_otp_identity, _get_authenticator, \
+from app.damapql.manage.authenticator_2FA import _normalize_otp_identity, _get_authenticator, \
     _get_otp_manager
 from app.damapql.auth.models import (
     OTPAuthenticator,
     OTPAuthorizationSession,
 )
 from app.damapql.auth.utils import AuthUtils
+from digitalarzengine.utils.loggers import DALogger
 from digitalarzengine.utils.singletons import da_logger
 
 router_2fa = APIRouter(
@@ -346,7 +347,7 @@ def verify_otp(
     with OTPAuthenticator.managed_session(
         app_label="auth"
     ) as session:
-
+        da_logger.debug(f"Application Code {payload.application_code} and Team code {payload.team_code}")
         team = _get_active_team(
             session,
             payload.application_code,

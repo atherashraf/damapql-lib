@@ -23,7 +23,7 @@ from digitalarzengine.io.rio_raster import RioRaster
 
 from app.damapql.dch.utils.model_inspector import ModelInspector
 from app.damapql.dch.utils.spatial_analyzer import SpatialAnalyzer
-from settings import BASE_DIR, DEFAULT_EXTENT, MEDIA_DIR
+from settings import APP_BASE_DIR, DEFAULT_EXTENT, MEDIA_DIR
 
 
 class LayerInfoService:
@@ -76,7 +76,7 @@ class LayerInfoService:
         p = Path(file_path)
         if p.is_absolute():
             return str(p)
-        return str(Path(BASE_DIR) / file_path)
+        return str(Path(APP_BASE_DIR) / file_path)
 
     def _get_existing_layer_by_app_and_name(self, db, app_label: str, layer_name: str):
         qs = select(LayerInfo).where(

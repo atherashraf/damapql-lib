@@ -21,7 +21,7 @@ from app.damapql.dch.services.ingestion.vector.base import (
 )
 from app.damapql.dch.services.layer_info_services import LayerInfoService
 from app.damapql.dch.utils.dch_utils import DCHUtils
-from app.damapql.settings import MEDIA_BASE
+from settings import MEDIA_DIR
 
 
 class GeoParquetVectorEngine(BaseVectorStorageEngine):
@@ -115,7 +115,7 @@ class GeoParquetVectorEngine(BaseVectorStorageEngine):
 
             # Target B: Local File Storage Fallback (identical relative layout under MEDIA_BASE)
             else:
-                stored_path = os.path.join(MEDIA_BASE, *relative_key.split("/"))
+                stored_path = os.path.join(MEDIA_DIR, *relative_key.split("/"))
                 os.makedirs(os.path.dirname(stored_path), exist_ok=True)
                 shutil.copy2(local_parquet_path, stored_path)
 

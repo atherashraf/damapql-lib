@@ -21,7 +21,7 @@ from app.damapql.dch.services.ingestion.vector.base import (
     build_layer_columns_meta,
 )
 from app.damapql.dch.utils.dch_utils import DCHUtils
-from app.damapql.settings import DCH_DATA_DB_KEY
+from app.damapql.dch_settings import DCH_DATA_DB_KEY
 from app.damapql.utils.adapters.deps import get_sync_engine_instance
 
 

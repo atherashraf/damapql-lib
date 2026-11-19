@@ -19,11 +19,11 @@ from sqlalchemy.engine import Engine
 
 from app.damapql.dch.api_enum import DataModel, ModelType
 from app.damapql.dch.models import LayerInfo, LayerAccessibility, DBConnection
-from app.damapql.settings import DEFAULT_EXTENT_SRID, DCH_APP_NAME
+from app.damapql.dch_settings import APP_NAME
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.services.spatial_db import SpatialDB
 from app.damapql.utils.adapters.services.db_query import DBQuery
-from settings import DEFAULT_EXTENT, DEFAULT_SRID
+from settings import DEFAULT_EXTENT, DEFAULT_SRID, DEFAULT_EXTENT_SRID
 
 
 class DCHUtils:
@@ -167,7 +167,7 @@ class DCHUtils:
 
     @staticmethod
     def get_app_prefix() -> str:
-        prefix = DCH_APP_NAME if DCH_APP_NAME else "damapql"
+        prefix = APP_NAME if APP_NAME else "damap"
         return prefix.strip().lower() + "_"
 
     @classmethod

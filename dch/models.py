@@ -24,7 +24,8 @@ from app.damapql.dch.dtypes import (DBConnectionType, LayerAccessibilityType, La
                                     S3AccessibilityParams, FileAccessibilityParams, LayerCategoryType, LayerInfoType,
                                     LayerQualityLevelType, MapInfoType, )
 from app.damapql.dch.utils.df_utils import ManageDataFrameUtils
-from app.damapql.settings import IS_LOCAL, MEDIA_BASE, DCH_DATA_DB_KEY
+from app.damapql.dch_settings import IS_LOCAL,  DCH_DATA_DB_KEY
+from settings import MEDIA_DIR
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.deps import ExternalEngineRegistry, get_minio_manager
 from app.damapql.utils.adapters.services.db_query import DBQuery

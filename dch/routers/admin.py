@@ -41,7 +41,7 @@ from app.damapql.dch.services.vector_append_service import DCHVectorAppendServic
 
 from app.damapql.dch.utils.dch_utils import DCHUtils
 from app.damapql.manage import reconcile_layerinfo, create_layerinfo_from_app_models
-from app.damapql.settings import DCH_MEDIA_DIR, DCH_DATA_DB_KEY, DCH_APP_NAME
+from app.damapql.dch_settings import DCH_MEDIA_DIR, DCH_DATA_DB_KEY
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.deps import get_sync_session, get_minio_manager
 from app.damapql.utils.adapters.model_utils import ModelUtils

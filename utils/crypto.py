@@ -7,7 +7,7 @@ from cryptography.fernet import Fernet
 
 from dotenv import load_dotenv
 
-from app.damapql.settings import DCH_BASE_DIR, DCH_CRYPTO_KEY
+from app.damapql.dch_settings import DCH_BASE_DIR, DCH_CRYPTO_KEY
 
 env_path = os.path.join(DCH_BASE_DIR, ".env")
 load_dotenv(env_path)

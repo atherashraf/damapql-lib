@@ -43,7 +43,7 @@ Restore selected subfolder / prefix only
 
 import os
 
-from app.damapql.scripts.minio_backup import MinioBackupManager
+from app.damapql.services.minio_backup_services import MinioBackupManager
 from digitalarzengine.io.managers.minio_manager import MinioManager
 
 

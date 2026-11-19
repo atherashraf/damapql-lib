@@ -10,31 +10,31 @@ Generate encryption key:
 
 Create authenticator:
     python -m app.damapql.manage create_otp_authenticator \
-    --application_code LBDC --code PID --name "PID PMIU Team" \
-    --permissions "lbdc:advisory:tune,lbdc:advisory:execute"
+    --application_code PLRA --code atherashraf --name "PLRA atherashraf Assessment" \
+    --permissions "plra:assessment:assignment, plra:assessment:submission"
 
 
 Verify:
      python -m app.damapql.manage verify_otp_authenticator \
-     --application_code LBDC --code PID
+     --application_code PLRA --code atherashraf
 
 Show authenticator:
     python -m app.damapql.manage show_otp_authenticator -\
-    -application_code LBDC --code PID --show_setup_key false
+    -application_code PLRA --code atherashraf --show_setup_key false
 
 
 Recover QR from stored secret:
     python -m app.damapql.manage regenerate_otp_qr \
-    --application_code LBDC --code PID
+    --application_code PLRA --code atherashraf
 
 
 change QR and stored key using rotate_otp_authenticator:
     python -m app.damapql.manage rotate_otp_authenticator \
-    --application_code LBDC --code PID
+    --application_code PLRA --code atherashraf
 
 Deactivate authenticator:
     python -m app.damapql.manage deactivate_otp_authenticator \
-    --application_code LBDC --code PID
+    --application_code PLRA --code atherashraf
 
 # Assign permissions to the existing PID team
 python -m app.damapql.manage set_otp_permissions --application_code LBDC --code PID --permissions "lbdc:advisory:tune,lbdc:advisory:execute"

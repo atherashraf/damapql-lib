@@ -1,8 +1,8 @@
 from sqladmin import ModelView
 
-
+from app.damapql.admin_setup import get_dch_admin
 from app.damapql.auth.models import Organization, Department, Profile, Role, User
-from app.damapql.dch.admin_setup import get_dch_admin
+# from app.damapql.dch.admin_setup import get_dch_admin
 
 dch_admin = get_dch_admin()
 
