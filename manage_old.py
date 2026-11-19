@@ -38,6 +38,7 @@
 #     python -m app.damapql.manage add_db_connection
 #     python -m app.damapql.manage add_db_connection --db_key wasa_data
 #     python -m app.damapql.manage update_db_connection_localhost --ip 139.16.34.33
+
 # Load fixture data:
 #
 #     python -m app.damapql.manage loaddata --app_label dch --file app/damapql/dch/fixtures/layercategory.json

@@ -1,11 +1,9 @@
-# app/damapql/config_registry/workflows/service.py
 from typing import List, Optional
 from fastapi import HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.damapql.auth.dtypes import UserInfo
-from app.damapql.auth.utils import AuthUtils
-from app.damapql.auth.manage.manage_google_authenticator import (
+from app.damapql.manage.authenticator_2FA import (
     _get_otp_manager,
     _get_authenticator,
     _normalize_otp_identity,
@@ -65,6 +63,22 @@ class WorkflowEngineService:
         return instance
 
     @classmethod
+    def get_instance_by_entity(
+        cls,
+        session: Session,
+        entity_type: str,
+        entity_id: int,
+        workflow_key: Optional[str] = None,
+    ) -> Optional[WorkflowInstance]:
+        query = session.query(WorkflowInstance).filter(
+            WorkflowInstance.entity_type == entity_type,
+            WorkflowInstance.entity_id == entity_id,
+        )
+        if workflow_key:
+            query = query.filter(WorkflowInstance.workflow_key == workflow_key)
+        return query.order_by(WorkflowInstance.id.desc()).first()
+
+    @classmethod
     def get_allowed_transitions(
         cls,
         instance: WorkflowInstance,
@@ -86,23 +100,19 @@ class WorkflowEngineService:
             if t.requires_superuser and not user.is_superuser:
                 continue
 
-            # Role guard (matches UserRoleManager / User.roles)
             if t.required_roles:
                 user_roles = [r.strip().lower() for r in (user.roles or [])]
                 if not any(req.strip().lower() in user_roles for req in t.required_roles):
                     continue
 
-            # Department guard
             if t.required_department:
                 if (user.department or "").strip().lower() != t.required_department.strip().lower():
                     continue
 
-            # District boundary guard
             if t.enforce_district_scope and user.dist_id is not None:
                 if instance.dist_id and instance.dist_id != user.dist_id:
                     continue
 
-            # Subdivision boundary guard
             if t.enforce_subdivision_scope and user.subdiv_id is not None:
                 if instance.subdiv_id and instance.subdiv_id != user.subdiv_id:
                     continue
@@ -135,7 +145,6 @@ class WorkflowEngineService:
         if transition.requires_comment and not req.comment:
             raise HTTPException(status_code=400, detail="A comment is required for this action.")
 
-        # 2FA Verification via GoogleAuthenticatorManager
         if transition.requires_2fa:
             if not req.otp or not req.otp_application_code or not req.otp_team_code:
                 raise HTTPException(status_code=400, detail="2FA credentials (OTP, application_code, team_code) required.")
@@ -147,7 +156,6 @@ class WorkflowEngineService:
                 required_permission=transition.two_factor_permission,
             )
 
-        # Apply state mutation
         old_state = instance.current_state
         instance.current_state = transition.to_state
 
@@ -161,8 +169,19 @@ class WorkflowEngineService:
             extra_payload=req.extra_payload,
         )
         session.add(log)
+        session.flush()
 
-        # Trigger notification email
+        # Dispatch host-application post-transition hook inside the same transaction
+        if transition.post_transition_hook:
+            impl = BaseWorkflowRegistry.get_implementation()
+            impl.on_transition_committed(
+                session=session,
+                instance=instance,
+                transition=transition,
+                user=user,
+                extra_payload=req.extra_payload or {},
+            )
+
         if transition.notification_email_template and background_tasks and user.email:
             subject = f"Workflow Update: {instance.workflow_key} transitioned to {transition.to_state}"
             body = (

@@ -60,8 +60,17 @@ from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.crypto import CryptoUtils
 from digitalarzengine.utils.singletons import da_logger
 
+# Create security and access-control records:
+#
+#     python -m app.damapql.manage createsuperuser
+#     python -m app.damapql.manage create_role --name app_manager --description "Full access to manage DCH layers and DB connections"
+#     python -m app.damapql.manage create_organization --name "Digital Arz"
+#     python -m app.damapql.manage create_department --organization_name "Digital Arz" --name "GeoAI development" --description "Core AI department"
+#     python -m app.damapql.manage create_app_user --role_name app_manager --organization_name "Digital Arz" --department_name "GeoAI development"
+#
 
 def createsuperuser():
+
     """Interactive CLI to create a staff/superuser profile and account."""
     print("\n--- Create Superuser ---")
     email = _prompt_valid_email()
@@ -267,5 +276,6 @@ def _prompt_unique_username() -> str:
 
 def get_user_password(username: str):
     user = User.get_user(username)
-    password = CryptoUtils().decrypt_txt(user.password)
+    da_logger.info("user", user)
+    password = CryptoUtils().decrypt_txt(str(user.password))
     da_logger.success(f"{username} password is {password}")

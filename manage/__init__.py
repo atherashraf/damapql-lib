@@ -27,7 +27,8 @@ from .authenticator_2FA import (
     test_otp_authenticator
 )
 from .minio_manage_integration import (
-    backup_minio, restore_minio, clear_minio_bucket,minio_bucket_info
+    backup_minio, restore_minio, clear_minio_bucket,minio_bucket_info,
+    ingest_layer, download_layer
 )
 
 from .db import create_dch_databases, sync_schema, reset_pk_sequences
@@ -84,5 +85,8 @@ COMMANDS = {
     "backup_minio":backup_minio,
     "restore_minio": restore_minio,
     "clear_minio_bucket": clear_minio_bucket,
-    "minio_bucket_info": minio_bucket_info
+    "minio_bucket_info": minio_bucket_info,
+    "ingest_layer": ingest_layer,
+    "download_layer": download_layer,
+
 }

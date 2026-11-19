@@ -42,9 +42,18 @@ Restore selected subfolder / prefix only
 """
 
 import os
+import geopandas as gpd
+from pathlib import Path
+from typing import Optional
 
-from app.damapql.services.minio_backup_services import MinioBackupManager
+from app.damapql.dch.models import LayerInfo
+from app.damapql.dch.services.ingestion.raster_ingest_service import RasterIngestService
+from app.damapql.dch.services.ingestion.vector import VectorStorageEngineType, VectorIngestService
+from app.damapql.dch_settings import MINIO_BUCKET_NAME
+from app.damapql.manage.services.minio_backup_services import MinioBackupManager
+from app.damapql.utils.adapters.deps import get_minio_manager
 from digitalarzengine.io.managers.minio_manager import MinioManager
+from settings import APP_BASE_DIR
 
 
 def _minio_backup_service():
@@ -231,3 +240,268 @@ def minio_bucket_info(bucket: str = "lbdc-rasters") -> dict:
         "total_mb": total_mb,
         "total_gb": total_gb,
     }
+
+
+def ingest_layer(
+    file: str,
+    title: Optional[str] = None,
+    category_id: int = 1,
+    data_model: Optional[str] = None,
+    engine: Optional[str] = None,
+    temporal: Optional[str] = None,
+    model_type: Optional[str] = None,
+    bucket: Optional[str] = None,
+    uploaded_by: Optional[int] = None,
+):
+    """
+    Directly ingest a local raster or vector file into MinIO + LayerInfo (no LocalStagingStorage).
+      - Rasters are converted to COG automatically.
+      - Vectors prompt for 'parquet' or 'flatgeobuf' if --engine is omitted.
+
+    Usage:
+        python -m app.damapql.manage ingest_layer --file ./data/dem.tif --title "Elevation DEM"
+        python -m app.damapql.manage ingest_layer --file ./data/parcels.shp --title "Parcels" --engine parquet
+        python -m app.damapql.manage ingest_layer --file ./data/roads.geojson --engine flatgeobuf
+    """
+
+
+    file_path = Path(file)
+    if not file_path.is_absolute():
+        file_path = Path(APP_BASE_DIR) / file_path
+    file_path = file_path.resolve()
+
+    if not file_path.exists() or not file_path.is_file():
+        print(f"❌ File not found: {file_path}")
+        return
+
+    layer_title = (title or file_path.stem.replace("_", " ").title()).strip()
+    target_bucket = bucket or MINIO_BUCKET_NAME
+    minio_mgr = get_minio_manager()
+
+    ext = file_path.suffix.lower()
+    raster_exts = {".tif", ".tiff", ".img", ".vrt", ".nc", ".jp2", ".asc"}
+    vector_exts = {".shp", ".geojson", ".json", ".gpkg", ".fgb", ".parquet", ".geoparquet", ".zip"}
+
+    kind = (data_model or "").strip().upper()
+    if not kind:
+        if ext in raster_exts:
+            kind = "R"
+        elif ext in vector_exts:
+            kind = "V"
+        else:
+            print(f"❌ Unsupported file extension '{ext}'. Specify --data_model R or V.")
+            return
+
+    # -------------------------------------------------------------------------
+    # A. RASTER INGESTION (-> COG + MinIO)
+    # -------------------------------------------------------------------------
+    if kind in {"R", "RASTER"}:
+        print(f"\n🚀 Ingesting Raster '{file_path.name}' as COG into '{target_bucket}'...")
+        with LayerInfo.managed_session() as session:
+            result = RasterIngestService.ingest_from_path(
+                session=session,
+                minio_manager=minio_mgr,
+                title=layer_title,
+                category_id=int(category_id),
+                raster_path=str(file_path),
+                temporal=temporal,
+                model_type=model_type,
+                uploaded_by=uploaded_by,
+                bucket_name=target_bucket,
+            )
+            print(f"✅ Raster ingested successfully!")
+            print(f"   • UUID          : {result.uuid}")
+            print(f"   • LayerInfo ID  : {result.layer_info_id}")
+            print(f"   • Format        : COG")
+        return
+
+    # -------------------------------------------------------------------------
+    # B. VECTOR INGESTION (-> GeoParquet or FlatGeobuf + MinIO)
+    # -------------------------------------------------------------------------
+    if kind in {"V", "VECTOR"}:
+        chosen = (engine or "").strip().lower()
+        if not chosen:
+            choice = input("📦 Choose vector storage format ([1] parquet / [2] flatgeobuf) [1]: ").strip().lower()
+            if choice in {"2", "fgb", "flatgeobuf"}:
+                chosen = "flatgeobuf"
+            elif choice in {"", "1", "parquet", "geoparquet"}:
+                chosen = "parquet"
+            else:
+                print(f"❌ Invalid choice '{choice}'. Use 'parquet' or 'flatgeobuf'.")
+                return
+
+        engine_map = {
+            "parquet": VectorStorageEngineType.GEOPARQUET,
+            "geoparquet": VectorStorageEngineType.GEOPARQUET,
+            "fgb": VectorStorageEngineType.FLATGEOBUF,
+            "flatgeobuf": VectorStorageEngineType.FLATGEOBUF,
+        }
+        engine_type = engine_map.get(chosen)
+        if not engine_type:
+            print(f"❌ Unsupported vector engine '{chosen}'. Choose 'parquet' or 'flatgeobuf'.")
+            return
+
+        print(f"\n🚀 Ingesting Vector '{file_path.name}' as {engine_type.value} into '{target_bucket}'...")
+        with LayerInfo.managed_session() as session:
+            result = VectorIngestService.ingest_from_path(
+                session=session,
+                vector_path=str(file_path),
+                title=layer_title,
+                category_id=int(category_id),
+                engine_type=engine_type,
+                temporal=temporal,
+                model_type=model_type,
+                uploaded_by=uploaded_by,
+                minio_manager=minio_mgr,
+                bucket_name=target_bucket,
+            )
+            print(f"✅ Vector ingested successfully!")
+            print(f"   • UUID          : {result.uuid}")
+            print(f"   • LayerInfo ID  : {result.layer_info_id}")
+            print(f"   • Format        : {result.format}")
+            print(f"   • Features      : {result.feature_count}")
+            print(f"   • Geometry      : {', '.join(result.geom_type)} (EPSG:{result.srid})")
+        return
+
+    print(f"❌ Unknown data_model '{data_model}'. Use 'R' (Raster) or 'V' (Vector).")
+
+
+
+def download_layer(
+    layer_uuid: Optional[str] = None,
+    layer_name: Optional[str] = None,
+    output: Optional[str] = None,
+):
+    """
+    Download a cataloged layer locally:
+      - Vector layers (GeoParquet, FlatGeobuf, Shapefile, PostGIS) -> GeoPackage (.gpkg)
+      - Raster layers -> Cloud-Optimized GeoTIFF (.tif)
+
+    Usage:
+        python -m app.damapql.manage download_layer --layer_uuid <uuid>
+        python -m app.damapql.manage download_layer --layer_name parcels_abc123 --output ./exports/parcels.gpkg
+    """
+    import shutil
+    import tempfile
+    from app.damapql.dch.models import AccessibilityType, DataModel
+    from app.damapql.utils.adapters.deps import get_minio_manager
+    from settings import MEDIA_DIR
+
+    if not layer_uuid and not layer_name:
+        print("❌ Error: Supply either --layer_uuid <uuid> or --layer_name <name>")
+        return
+
+    with LayerInfo.managed_session() as session:
+        stmt = select(LayerInfo).options(selectinload(LayerInfo.layer_accessibility))
+        if layer_uuid:
+            stmt = stmt.where(LayerInfo.uuid == layer_uuid)
+        else:
+            stmt = stmt.where(LayerInfo.layer_name == layer_name)
+
+        layer = session.execute(stmt).scalar_one_or_none()
+        if not layer:
+            print(f"❌ Layer not found (uuid={layer_uuid}, layer_name={layer_name}).")
+            return
+
+        access = layer.layer_accessibility
+        if not access:
+            print(f"❌ Layer '{layer.layer_name}' has no LayerAccessibility record.")
+            return
+
+        params = access.params or {}
+        is_vector = layer.data_model == DataModel.V.name
+        default_ext = ".gpkg" if is_vector else ".tif"
+
+        if output:
+            out_path = Path(output)
+            if not out_path.is_absolute():
+                out_path = Path(APP_BASE_DIR) / out_path
+        else:
+            out_path = Path(APP_BASE_DIR) / "downloads" / f"{layer.layer_name}{default_ext}"
+
+        out_path = out_path.resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # ---------------------------------------------------------------------
+        # 1. RASTER DOWNLOAD -> GeoTIFF (.tif)
+        # ---------------------------------------------------------------------
+        if not is_vector:
+            if access.accessibility_type == AccessibilityType.Minio.value:
+                minio_mgr = get_minio_manager()
+                ok = minio_mgr.download_file(
+                    bucket_name=params["bucket"],
+                    object_name=params["object_name"],
+                    destination_path=str(out_path),
+                )
+                if not ok:
+                    print(f"❌ Failed to download raster from MinIO: {params}")
+                    return
+            elif access.accessibility_type == AccessibilityType.File.value:
+                src = Path(params["file_path"])
+                if params.get("path_base") == "media_rel":
+                    src = Path(MEDIA_DIR) / src
+                shutil.copy2(src, out_path)
+            else:
+                print(f"❌ Unsupported raster accessibility type: {access.accessibility_type}")
+                return
+
+            print(f"📥 Downloaded raster '{layer.title}' to {out_path}")
+            return
+
+        # ---------------------------------------------------------------------
+        # 2. VECTOR DOWNLOAD -> GeoPackage (.gpkg)
+        # ---------------------------------------------------------------------
+        if out_path.suffix.lower() != ".gpkg":
+            out_path = out_path.with_suffix(".gpkg")
+
+        if out_path.exists():
+            out_path.unlink()
+
+        if access.accessibility_type == AccessibilityType.Database.value:
+            # PostGIS table -> GeoPackage
+            table_name = params.get("table_name") or layer.layer_name
+            schema = params.get("schema", "public")
+            geom_col = params.get("geom_col", "geom")
+            data_engine = DBBase.get_engine(app_label=params.get("app_label", "data"))
+            sql = f'SELECT * FROM "{schema}"."{table_name}"'
+            gdf = gpd.read_postgis(sql, con=data_engine, geom_col=geom_col)
+            gdf.to_file(out_path, layer=layer.layer_name, driver="GPKG")
+            print(f"📥 Exported PostGIS vector '{layer.title}' ({len(gdf)} features) to {out_path}")
+            return
+
+        with tempfile.TemporaryDirectory(prefix="dch_dl_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+
+            if access.accessibility_type == AccessibilityType.Minio.value:
+                minio_mgr = get_minio_manager()
+                bucket_name = params["bucket"]
+                object_name = params["object_name"]
+                local_src = tmp_root / Path(object_name).name
+
+                # If Shapefile, download all sidecar files (.shp, .shx, .dbf, .prj, .cpg)
+                if Path(object_name).suffix.lower() == ".shp":
+                    stem_prefix = str(Path(object_name).with_suffix(""))
+                    for key in minio_mgr.list_objects(bucket_name, prefix=stem_prefix):
+                        minio_mgr.download_file(bucket_name, key, str(tmp_root / Path(key).name))
+                else:
+                    ok = minio_mgr.download_file(bucket_name, object_name, str(local_src))
+                    if not ok:
+                        print(f"❌ Failed to download vector object '{object_name}' from MinIO.")
+                        return
+
+            elif access.accessibility_type == AccessibilityType.File.value:
+                local_src = Path(params["file_path"])
+                if params.get("path_base") == "media_rel":
+                    local_src = Path(MEDIA_DIR) / local_src
+            else:
+                print(f"❌ Unsupported vector accessibility type: {access.accessibility_type}")
+                return
+
+            ext = local_src.suffix.lower()
+            gdf = (
+                gpd.read_parquet(local_src)
+                if ext in {".parquet", ".geoparquet"}
+                else gpd.read_file(local_src)
+            )
+            gdf.to_file(out_path, layer=layer.layer_name, driver="GPKG")
+            print(f"📥 Downloaded vector '{layer.title}' ({len(gdf)} features) as GeoPackage to {out_path}")

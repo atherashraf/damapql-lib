@@ -1,15 +1,14 @@
 import importlib
-from typing import Any
+from typing import Any, Union
 
-from sqlalchemy.exc import IntegrityError
-
-from digitalarzengine.io.managers.db_manager import GeoDBManager
-from digitalarzengine.utils.singletons import da_logger
+from geoalchemy2 import Geography, Geometry
 from sqlalchemy import insert, inspect
+from sqlalchemy.exc import IntegrityError
 
 import settings
 from app.damapql.utils.adapters.db import DBBase
-
+from digitalarzengine.io.managers.db_manager import GeoDBManager
+from digitalarzengine.utils.singletons import da_logger
 from settings import DA_APPS, get_model_bases
 
 
@@ -19,7 +18,7 @@ class ModelUtils:
         for key in DA_APPS:
             da_logger.info(f"working on DA_APP {key}")
             try:
-                da_logger.info(f"working on DA_APP {key}",DA_APPS[key]["path"])
+                da_logger.info(f"working on DA_APP {key}", DA_APPS[key]["path"])
                 module = importlib.import_module(f'{DA_APPS[key]["path"]}.models')
                 da_logger.info(f"working on {key} module", module)
                 for a in dir(module):
@@ -28,7 +27,6 @@ class ModelUtils:
                         if cls is not None:
                             return cls
             except Exception as e:
-                # traceback.print_exc()
                 print(f"ERROR: Failed to load models at '{key}' due to : {e}")
         return None
 
@@ -42,9 +40,9 @@ class ModelUtils:
 
     @classmethod
     def add_model_obj(
-            cls,
-            model_name: str,
-            row: dict[str, Any],
+        cls,
+        model_name: str,
+        row: dict[str, Any],
     ):
         model_class = cls.get_model(model_name)
 
@@ -60,7 +58,6 @@ class ModelUtils:
 
     @staticmethod
     def get_model_class_by_name(model_name: str):
-        # Loop through all loaded classes
         for base in settings.get_model_bases():
             da_logger.info(f"working on {base.__name__}")
             for cls in base.__subclasses__():
@@ -70,7 +67,6 @@ class ModelUtils:
 
     @classmethod
     def get_model_by_tablename(cls, table_name: str):
-
         for base in get_model_bases():
             for model in cls.get_all_subclasses(base):
                 if hasattr(model, "__tablename__") and model.__tablename__ == table_name:
@@ -81,7 +77,6 @@ class ModelUtils:
     def get_model_info(model_name: str):
         """
         Returns:
-
             {
                 "model": ModelClass,
                 "base": BaseClass,
@@ -89,15 +84,11 @@ class ModelUtils:
                 "app": DA_APPS["wasa"]
             }
         """
-
         for app_label, app in DA_APPS.items():
             try:
-                module = importlib.import_module(
-                    f'{app["path"]}.models'
-                )
+                module = importlib.import_module(f'{app["path"]}.models')
 
                 for attr in dir(module):
-
                     if attr.lower() != model_name.lower():
                         continue
 
@@ -110,6 +101,7 @@ class ModelUtils:
                         base = DBBase
                     else:
                         from app.damapql.manage import import_string
+
                         base = (
                             import_string(app["base"])
                             if isinstance(app["base"], str)
@@ -126,31 +118,50 @@ class ModelUtils:
             except Exception:
                 pass
 
-        raise ValueError(
-            f"Model '{model_name}' not found."
+        raise ValueError(f"Model '{model_name}' not found.")
+
+    @staticmethod
+    def get_geometry_columns(model_or_name: Union[type, str]) -> list:
+        """
+        Return a list of SQLAlchemy Column objects that are Geometry or Geography.
+        Accepts either a SQLAlchemy model class or a model name string.
+        """
+        model_class = (
+            ModelUtils.get_model(model_or_name)
+            if isinstance(model_or_name, str)
+            else model_or_name
         )
+        if model_class is None:
+            raise ValueError(f"Model '{model_or_name}' not found.")
+
+        mapper = inspect(model_class)
+        return [
+            col
+            for col in mapper.columns
+            if isinstance(col.type, (Geometry, Geography))
+        ]
+
+    @staticmethod
+    def is_spatial_model(model_or_name: Union[type, str]) -> bool:
+        """
+        Check whether a SQLAlchemy model contains any spatial (Geometry/Geography) columns.
+        Accepts either a SQLAlchemy model class or a model name string.
+        """
+        return len(ModelUtils.get_geometry_columns(model_or_name)) > 0
 
     @classmethod
     def delete_model_obj(
-            cls,
-            model_name: str,
-            pk: dict[str, Any],
+        cls,
+        model_name: str,
+        pk: dict[str, Any],
     ) -> dict[str, Any]:
         """
         Delete one model object using its actual primary key.
-
-        Example:
-            delete_model_obj(
-                model_name="LayerCategory",
-                pk={"id": 4},
-            )
         """
         model_class = cls.get_model(model_name)
 
         if model_class is None:
-            raise ValueError(
-                f"Model '{model_name}' was not found."
-            )
+            raise ValueError(f"Model '{model_name}' was not found.")
 
         mapper = inspect(model_class)
         pk_columns = list(mapper.primary_key)
@@ -158,11 +169,9 @@ class ModelUtils:
 
         if set(pk.keys()) != set(pk_names):
             raise ValueError(
-                f"Invalid primary key for '{model_name}'. "
-                f"Expected: {pk_names}"
+                f"Invalid primary key for '{model_name}'. Expected: {pk_names}"
             )
 
-        # Convert incoming values to the PK column's Python type.
         identity_values: list[Any] = []
 
         for column in pk_columns:

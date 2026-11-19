@@ -56,16 +56,18 @@ Example:
     python -m app.damapql.manage sync_schema --table_name tbl_wasa_complaints
 """
 import importlib
+from typing import Optional
 
 from sqlalchemy import URL, create_engine, text
 
+from app.damapql.dch.models import DBConnection
 from app.damapql.dch_settings import DCH_DATABASES
 from app.damapql.manage.helpers import import_string
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.model_utils import ModelUtils
 from app.damapql.utils.adapters.table_schema_update import TableSchemaUpdater
 from digitalarzengine.utils.singletons import da_logger
-from settings import DA_APPS
+from settings import DA_APPS, DATABASES
 
 
 def create_dch_databases():
@@ -77,6 +79,8 @@ def create_dch_databases():
     For newly created databases:
         - owner is set to configured user
         - PostGIS extensions are installed
+    Create a dch databases
+        python -m app.damapql.manage create_dch_databases
     """
 
     for label, cfg in DCH_DATABASES.items():
@@ -408,3 +412,52 @@ def reset_pk_sequences(engine, session, touched_models):
             max_id = session.execute(text(f"SELECT MAX({pk_name}) FROM {table_name}")).scalar() or 0
             session.execute(text("SELECT setval(:seq, :v)"), {"seq": seq, "v": max_id})
     session.commit()
+
+def add_db_connection(db_key: Optional[str] = None):
+    """
+    Add DB Connections:
+            python -m app.damapql.manage add_db_connection
+            python -m app.damapql.manage add_db_connection --db_key wasa_data
+            python -m app.damapql.manage update_db_connection_localhost --ip 139.16.34.33
+    """
+
+    with DBConnection.managed_session() as session:
+        source = DCH_DATABASES if db_key is None else DATABASES
+
+        keys = source.keys() if db_key is None else [db_key]
+
+        for key in keys:
+            da_logger.info(f"working on db_key :{key}")
+            if key not in source:
+                da_logger.info(f"db_key {key} does not exist.")
+                continue
+
+            existing = session.query(DBConnection).filter_by(name=key).first()
+            if existing:
+                da_logger.info(f"Database Connection {key} already exists.")
+                continue
+            if key not in source:
+                da_logger.info(f"Database Connection {key} does not exist.")
+            if "cache" not in key:
+                db_info = source[key]
+                name = f"{key}_{db_info['host']}"
+                if "password" in db_info:
+                    db_info["password"] = CryptoUtils().encrypt_txt(db_info["password"])
+                db_connection = DBConnection(name=name, params=db_info)
+                db_connection.save(session=session)
+
+
+def update_db_connection_localhost(ip: str):
+    LOCALHOST_VALUES = {"localhost", "127.0.0.1", "::1"}
+
+    with DBConnection.managed_session() as session:
+        for conn in session.query(DBConnection).all():
+            params = conn.params or {}
+            host = params.get("host")
+
+            if host in LOCALHOST_VALUES:
+                conn.params = {**params, "host": ip}
+                flag_modified(conn, "params")
+                da_logger.info(f"Updated {conn.name}: {host} -> {ip}")
+
+        session.commit()

@@ -9,6 +9,8 @@ import os
 from datetime import timedelta
 from typing import List
 
+import pandas as pd
+
 from digitalarzengine.utils.singletons import da_logger
 from fastapi import (
     APIRouter,
@@ -33,9 +35,10 @@ from app.damapql.utils.crypto import CryptoUtils
 from .dtypes import UserCreate, UserInfo, UserUpdate
 from .manager.email_manager import EmailUtils
 from .manager.role_manager import UserRoleManager
-from .models import Profile, Role, User
+from .models import Profile, Role, User, Department, Organization
 from .utils import AuthUtils, oauth2_scheme
-
+from ..config_registry import UserAOIService
+from ..dch.utils.df_utils import ManageDataFrameUtils
 
 auth_router = APIRouter(tags=["auth"])
 
@@ -401,8 +404,8 @@ def create_user(
                 is_active=password_was_provided,
                 is_verified=password_was_provided,
                 roles=user_data.roles,
-                organization=None,
-                department=None,
+                organization=clean_str(getattr(user_data, "organization", None)),
+                department=clean_str(getattr(user_data, "department", None)),
                 session=session,
             )
 
@@ -416,9 +419,17 @@ def create_user(
                 created_profile.designation = clean_str(
                     user_data.designation
                 )
+                session.flush()
 
             user_info = created_user.to_object()
+            auth_user_id = created_user.id
+            auth_username = created_user.username
 
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
     except IntegrityError as exc:
         da_logger.exception(f"Failed to create user: {exc}")
@@ -437,6 +448,19 @@ def create_user(
             detail=f"Failed to create user: {exc}",
         ) from exc
 
+    try:
+        UserAOIService.sync(
+            user_id=auth_user_id,
+            username=auth_username,
+            payload=user_data,
+        )
+    except Exception as exc:
+        da_logger.exception(f"User created, but AOI sync failed: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"User created, but AOI synchronization failed: {exc}",
+        ) from exc
+
     background_tasks.add_task(
         EmailUtils.send_email_background,
         normalized_email,
@@ -444,7 +468,7 @@ def create_user(
         email_body,
     )
 
-    return user_info
+    return UserAOIService.attach(user_info)
 
 
 @auth_router.put("/update_user/{username}", response_model=UserInfo)
@@ -540,9 +564,7 @@ def update_user(
                     if len(password) < 6:
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=(
-                                "Password must be at least 6 characters."
-                            ),
+                            detail="Password must be at least 6 characters.",
                         )
 
                     user.password = CryptoUtils().encrypt_txt(password)
@@ -578,18 +600,34 @@ def update_user(
                 if missing_roles:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=(
-                            "Invalid roles: "
-                            f"{', '.join(missing_roles)}"
-                        ),
+                        detail=f"Invalid roles: {', '.join(missing_roles)}",
                     )
 
                 user.roles = role_objects
 
+            if (
+                getattr(user_data, "department", None) is not None
+                or getattr(user_data, "organization", None) is not None
+            ):
+                AuthUtils.update_user_department(
+                    username=normalized_username,
+                    department=clean_str(getattr(user_data, "department", None)),
+                    organization=clean_str(getattr(user_data, "organization", None)),
+                    session=session,
+                )
+
             user.save(session=session)
             session.flush()
 
+            auth_user_id = user.id
+            auth_username = user.username
             user_info = user.to_object()
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
     except IntegrityError as exc:
         da_logger.exception(f"Failed to update user: {exc}")
@@ -608,7 +646,20 @@ def update_user(
             detail=f"Failed to update user: {exc}",
         ) from exc
 
-    return user_info
+    try:
+        UserAOIService.sync(
+            user_id=auth_user_id,
+            username=auth_username,
+            payload=user_data,
+        )
+    except Exception as exc:
+        da_logger.exception(f"User updated, but AOI sync failed: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"User updated, but AOI synchronization failed: {exc}",
+        ) from exc
+
+    return UserAOIService.attach(user_info)
 
 
 @auth_router.delete("/delete_user/{username}")
@@ -908,6 +959,231 @@ def create_role(
                 "id": role.id,
                 "name": role.name,
                 "description": role.description,
+            },
+        }
+
+
+
+
+@auth_router.get("/users/grid")
+def get_users_grid(
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    if not current_user.is_superuser and not AuthUtils.has_role(current_user, "app_manager"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    from app.damapql.config_registry.aoi.service import UserAOIService
+
+    with User.managed_session() as session:
+        users = (
+            session.query(User)
+            .options(
+                selectinload(User.profile).selectinload(Profile.organization),
+                selectinload(User.profile).selectinload(Profile.department),
+                selectinload(User.roles),
+            )
+            .filter(User.is_superuser.is_(False))
+            .order_by(User.id.asc())
+            .all()
+        )
+
+        rows = []
+        for u in users:
+            info = UserAOIService.attach(u.to_object())
+            rows.append(
+                {
+                    "id": u.id,
+                    "username": u.username,
+                    "profile_name": u.profile.name if u.profile else "",
+                    "profile_email": u.profile.email if u.profile else "",
+                    "profile_contact": u.profile.contact if u.profile else "",
+                    "designation": u.profile.designation if u.profile else "",
+                    "roles": ", ".join(r.name for r in (u.roles or [])),
+                    "organization": u.profile.organization.name if (u.profile and u.profile.organization) else "",
+                    "department": u.profile.department.name if (u.profile and u.profile.department) else "",
+                    "aoi_level": getattr(info, "aoi_level", "province"),
+                    "is_active": u.is_active,
+                    "is_verified": u.is_verified,
+                }
+            )
+
+        df = pd.DataFrame(rows) if rows else pd.DataFrame(
+            columns=[
+                "id", "username", "profile_name", "profile_email", "profile_contact",
+                "designation", "roles", "organization", "department", "aoi_level",
+                "is_active", "is_verified",
+            ]
+        )
+        return {"payload": ManageDataFrameUtils.grid_response(df, pkCols=["username"])}
+
+
+@auth_router.get("/users/meta")
+def get_user_admin_meta(
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    if not current_user.is_superuser and not AuthUtils.has_role(current_user, "app_manager"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    with User.managed_session() as session:
+        roles = [
+            r.name
+            for r in session.query(Role).filter(Role.is_active.is_(True)).order_by(Role.name.asc()).all()
+        ]
+        organizations = [
+            o.name
+            for o in session.query(Organization).filter(Organization.is_active.is_(True)).order_by(Organization.name.asc()).all()
+        ]
+        departments = [
+            {
+                "name": d.name,
+                "organization": d.organization.name if d.organization else None,
+            }
+            for d in session.query(Department)
+            .options(selectinload(Department.organization))
+            .filter(Department.is_active.is_(True))
+            .order_by(Department.name.asc())
+            .all()
+        ]
+        return {
+            "payload": {
+                "roles": roles,
+                "organizations": organizations,
+                "departments": departments,
+            }
+        }
+
+class CreateOrganizationRequest(BaseModel):
+    name: str
+    code: str | None = None
+    description: str | None = None
+    dist_id: int | None = None
+    dist_name: str | None = None
+
+
+class CreateDepartmentRequest(BaseModel):
+    name: str
+    organization: str | None = None
+    code: str | None = None
+    description: str | None = None
+    subdiv_id: int | None = None
+    subdiv_name: str | None = None
+
+
+@auth_router.post("/create_organization")
+def create_organization(
+    payload: CreateOrganizationRequest,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    if not (
+        current_user.is_superuser
+        or AuthUtils.has_role(current_user, "app_manager")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to create organizations.",
+        )
+
+    org_name = clean_str(payload.name)
+    if not org_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Organization name is required.",
+        )
+
+    with User.managed_session() as session:
+        existing = (
+            session.query(Organization)
+            .filter(Organization.name.ilike(org_name))
+            .first()
+        )
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Organization '{org_name}' already exists.",
+            )
+
+        org = Organization(
+            name=org_name,
+            code=clean_str(payload.code),
+            description=clean_str(payload.description),
+            dist_id=payload.dist_id,
+            dist_name=clean_str(payload.dist_name),
+            is_active=True,
+        )
+        org.save(session=session)
+
+        return {
+            "message": "Organization created successfully",
+            "organization": {
+                "id": org.id,
+                "name": org.name,
+                "code": org.code,
+            },
+        }
+
+
+@auth_router.post("/create_department")
+def create_department(
+    payload: CreateDepartmentRequest,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    if not (
+        current_user.is_superuser
+        or AuthUtils.has_role(current_user, "app_manager")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to create departments.",
+        )
+
+    dept_name = clean_str(payload.name)
+    if not dept_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Department name is required.",
+        )
+
+    with User.managed_session() as session:
+        org_obj = None
+        org_name = clean_str(payload.organization)
+        if org_name:
+            org_obj = (
+                session.query(Organization)
+                .filter(Organization.name.ilike(org_name))
+                .first()
+            )
+            if not org_obj:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Organization '{org_name}' not found.",
+                )
+
+        dup_query = session.query(Department).filter(Department.name.ilike(dept_name))
+        if org_obj:
+            dup_query = dup_query.filter(Department.organization_id == org_obj.id)
+        if dup_query.first():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Department '{dept_name}' already exists.",
+            )
+
+        dept = Department(
+            name=dept_name,
+            organization_id=org_obj.id if org_obj else None,
+            code=clean_str(payload.code),
+            description=clean_str(payload.description),
+            subdiv_id=payload.subdiv_id,
+            subdiv_name=clean_str(payload.subdiv_name),
+            is_active=True,
+        )
+        dept.save(session=session)
+
+        return {
+            "message": "Department created successfully",
+            "department": {
+                "id": dept.id,
+                "name": dept.name,
+                "organization": org_obj.name if org_obj else None,
             },
         }
 
