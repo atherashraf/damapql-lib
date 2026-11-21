@@ -127,8 +127,9 @@ from app.damapql.settings import DCH_DATABASES
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.deps import get_stac_manager
 from app.damapql.utils.adapters.model_utils import ModelUtils
+from app.damapql.utils.adapters.table_schema_update import TableSchemaUpdater
 from app.damapql.utils.crypto import CryptoUtils
-from app.damapql.utils.helper_scripts.table_schema_update import TableSchemaUpdater
+
 from digitalarzengine.utils.singletons import da_logger
 from settings import DA_APPS, BASE_DIR, DATABASES
 
@@ -351,14 +352,14 @@ def startapp(app_label: str):
 
 
 # --- SCHEMA & MIGRATIONS ---
-def get_model_app_info(ModelCls):
+def get_model_app_info(model_cls):
     """
     Resolve the DA_APPS entry and BaseCls for a model class.
 
     Returns:
         app_label, app_config, BaseCls
     """
-    model_module = getattr(ModelCls, "__module__", "")
+    model_module = getattr(model_cls, "__module__", "")
 
     for app_label, app_config in DA_APPS.items():
         models_prefix = f'{app_config["path"]}.models'
@@ -378,7 +379,7 @@ def get_model_app_info(ModelCls):
         return app_label, app_config, BaseCls
 
     raise ValueError(f"Could not resolve DA_APPS configuration for model "
-                     f"'{ModelCls.__module__}.{ModelCls.__name__}'.")
+                     f"'{model_cls.__module__}.{model_cls.__name__}'.")
 
 
 def sync_schema(*, app_label: str | None = None, model_name: str | None = None, table_name: str | None = None,
@@ -2470,7 +2471,7 @@ def main():
         print("💥 Execution failed:")
         traceback.print_exc()
 
-from app.damapql.scripts.minio_manage_integration import *
+
 from app.damapql.auth.manage.manage_google_authenticator import *
 
 if __name__ == "__main__":

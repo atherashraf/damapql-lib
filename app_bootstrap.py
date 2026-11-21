@@ -4,6 +4,7 @@ import importlib
 from collections.abc import Callable
 from typing import Any
 
+from app.damapql.admin_setup import create_dch_admin
 from app.damapql.auth.auth_2FA_routers import router_2fa
 from app.damapql.cache.cache import RedisState, redis_client, REDIS_NAMESPACE
 from digitalarzengine.utils.singletons import da_logger
@@ -12,7 +13,6 @@ from fastapi import FastAPI
 from app.damapql.application import create_damapql_app
 from app.damapql.auth.routers import auth_router
 from app.damapql.config_registry import boundary_config_router
-from app.damapql.dch.admin_setup import create_dch_admin
 from app.damapql.dch.routers import dch_router
 from app.damapql.dch.routers.temp_layer_router import dch_temp_router
 from app.damapql.settings import (DCH_DB_KEY, DCH_SECRET_KEY, )

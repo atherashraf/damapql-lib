@@ -158,7 +158,7 @@ Return each distinct base **only once**. If several modules share `ProjectBase`,
 
 ```python
 def get_model_bases() -> list[type]:
-    from app.damapql.settings import get_dch_model_bases
+    from app.damapql.dch_settings import get_dch_model_bases
     from app.project.utils.adapters.db import ProjectBase
 
     return [
