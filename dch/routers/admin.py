@@ -43,7 +43,7 @@ from app.damapql.dch.utils.dch_utils import DCHUtils
 from app.damapql.manage import reconcile_layerinfo, create_layerinfo_from_app_models
 from app.damapql.dch_settings import DCH_MEDIA_DIR, DCH_DATA_DB_KEY
 from app.damapql.utils.adapters.db import DBBase
-from app.damapql.utils.adapters.deps import get_sync_session, get_minio_manager
+from app.damapql.utils.adapters.deps import get_sync_session, get_minio_manager, ExternalEngineRegistry
 from app.damapql.utils.adapters.model_utils import ModelUtils
 from app.damapql.utils.crypto import CryptoUtils
 from digitalarzengine.utils.singletons import da_logger
@@ -91,30 +91,50 @@ async def get_db_connection(current_user: UserInfo = Depends(AuthUtils.get_curre
 
 
 @dch_admin_router.post("/test-db-connection/")
-def test_db_connection(payload: DBConnectionCreate, current_user: UserInfo = Depends(AuthUtils.get_current_user), ):
+def test_db_connection(
+    payload: Dict[str, Any] = Body(...),
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
     """
-    Test an external database connection using the submitted credentials.
-
-    Protected endpoint.
+    Test an external database connection either by existing `id`
+    or by submitted form credentials (`engine` + `params`).
     """
     require_dch_admin(current_user)
     try:
-        p = payload.params
+        if "id" in payload and payload["id"] is not None and "params" not in payload:
+            with DBConnection.managed_session() as session:
+                obj = session.execute(
+                    select(DBConnection).where(DBConnection.id == int(payload["id"]))
+                ).scalar_one_or_none()
+                if obj is None:
+                    raise HTTPException(status_code=404, detail="Database connection not found.")
+                engine = obj.get_sqlalchemy_engine()
+        else:
+            parsed = DBConnectionCreate(**payload)
+            p = parsed.params
+            raw_pwd = p.password
+            # If editing an existing connection without typing a new password, fall back to stored password
+            if not raw_pwd and payload.get("id") is not None:
+                with DBConnection.managed_session() as session:
+                    existing = session.execute(
+                        select(DBConnection).where(DBConnection.id == int(payload["id"]))
+                    ).scalar_one_or_none()
+                    if existing and existing.params.get("password"):
+                        raw_pwd = CryptoUtils().decrypt_txt(existing.params["password"])
 
-        user = quote_plus(p.user)
-        password = quote_plus(p.password)
-        host = p.host
-        port = p.port
-        dbname = quote_plus(p.name)
-
-        url = f"{payload.engine}://{user}:{password}@{host}:{port}/{dbname}"
-        engine = create_engine(url)
+            url = (
+                f"{parsed.engine}://{quote_plus(p.user)}:{quote_plus(raw_pwd or '')}"
+                f"@{p.host}:{p.port}/{quote_plus(p.name)}"
+            )
+            engine = create_engine(url)
 
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
 
         return {"payload": {"success": True, "msg": "Connection successful"}}
 
+    except HTTPException:
+        raise
     except Exception as e:
         da_logger.exception(f"DB connection test failed: {e}")
         raise HTTPException(status_code=400, detail=f"Connection failed: {str(e)}")
@@ -220,6 +240,161 @@ async def save_db_layer_info(
         da_logger.exception(f"Failed to save DB layer info: {e}")
         raise HTTPException(status_code=500, detail="Failed to save DB layer info")
 
+
+@dch_admin_router.get("/all_db_connections/")
+async def all_db_connections(
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    """Return all DB connections formatted for ChangeList (passwords never exposed)."""
+    require_dch_admin(current_user)
+
+    columns = [
+        {"id": "id", "label": "ID", "type": "number", "disablePadding": False},
+        {"id": "connection_name", "label": "Connection Name", "type": "string", "disablePadding": False},
+        {"id": "engine", "label": "Engine", "type": "string", "disablePadding": False},
+        {"id": "host", "label": "Host", "type": "string", "disablePadding": False},
+        {"id": "port", "label": "Port", "type": "string", "disablePadding": False},
+        {"id": "user", "label": "User", "type": "string", "disablePadding": False},
+        {"id": "db_name", "label": "Database Name", "type": "string", "disablePadding": False},
+    ]
+
+    with DBConnection.managed_session() as session:
+        records = session.execute(select(DBConnection).order_by(DBConnection.id.asc())).scalars().all()
+        rows = []
+        for conn in records:
+            p = dict(conn.params or {})
+            rows.append({
+                "id": conn.id,
+                "connection_name": conn.name,
+                "engine": p.get("engine", "postgresql"),
+                "host": p.get("host", ""),
+                "port": str(p.get("port", "5432")),
+                "user": p.get("user", ""),
+                "db_name": p.get("name", ""),
+            })
+
+    return {"payload": {"columns": columns, "rows": rows}}
+
+
+@dch_admin_router.post("/save_db_connection/")
+async def save_db_connection(
+    request: Request,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    """Update an existing DBConnection row (connection name is immutable)."""
+    require_dch_admin(current_user)
+
+    data = await request.json()
+    pk_val = (data.get("pk") or {}).get("colValue")
+    row_data = data.get("rowData")
+
+    if pk_val is None or not isinstance(row_data, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid payload: 'pk' and 'rowData' are required.",
+        )
+
+    with DBConnection.managed_session() as session:
+        obj = session.execute(
+            select(DBConnection).where(DBConnection.id == int(pk_val))
+        ).scalar_one_or_none()
+
+        if obj is None:
+            raise HTTPException(status_code=404, detail="Database connection not found.")
+
+        # Block any attempt to modify the connection name
+        submitted_name = row_data.get("connection_name") if "connection_name" in row_data else row_data.get("name")
+        if submitted_name is not None and str(submitted_name).strip() != obj.name:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Connection name '{obj.name}' cannot be modified after creation.",
+            )
+
+        params = dict(obj.params or {})
+        if "engine" in row_data and row_data["engine"]:
+            params["engine"] = str(row_data["engine"]).strip()
+        if "host" in row_data and row_data["host"] is not None:
+            params["host"] = str(row_data["host"]).strip()
+        if "port" in row_data and row_data["port"] is not None:
+            params["port"] = str(row_data["port"]).strip()
+        if "user" in row_data and row_data["user"] is not None:
+            params["user"] = str(row_data["user"]).strip()
+        if "db_name" in row_data and row_data["db_name"] is not None:
+            params["name"] = str(row_data["db_name"]).strip()
+
+        raw_password = row_data.get("password")
+        if raw_password and str(raw_password).strip():
+            params["password"] = CryptoUtils().encrypt_txt(str(raw_password))
+
+        conn_name = obj.name
+        obj.params = params
+        flag_modified(obj, "params")
+        session.commit()
+
+        # Inside save_db_connection, right after session.commit():
+        if hasattr(ExternalEngineRegistry, "remove"):
+            ExternalEngineRegistry.remove(conn_name)
+        elif hasattr(ExternalEngineRegistry, "_engines") and conn_name in ExternalEngineRegistry._engines:
+            old_engine = ExternalEngineRegistry._engines.pop(conn_name)
+            old_engine.dispose()
+
+    return {
+        "payload": {
+            "success": True,
+            "msg": f"Connection '{conn_name}' updated successfully.",
+        }
+    }
+
+
+@dch_admin_router.delete("/delete_db_connection/{id}/")
+async def delete_db_connection(
+    id: int,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    """
+    Delete an external DB connection by ID.
+    Blocks deletion if one or more LayerInfo records are still linked to this connection.
+    """
+    require_dch_admin(current_user)
+
+    with DBConnection.managed_session() as session:
+        obj = session.execute(
+            select(DBConnection).where(DBConnection.id == id)
+        ).scalar_one_or_none()
+
+        if obj is None:
+            raise HTTPException(status_code=404, detail="Database connection not found.")
+
+        # Check for any LayerInfo linked to this DBConnection via LayerAccessibility
+        linked_layers = session.execute(
+            select(LayerInfo.uuid, LayerInfo.title)
+            .join(LayerAccessibility, LayerInfo.layer_access_id == LayerAccessibility.id)
+            .where(
+                LayerAccessibility.accessibility_type == AccessibilityType.DB.value,
+                LayerAccessibility.conn_name == obj.name,
+            )
+        ).all()
+
+        if linked_layers:
+            layer_names = ", ".join(
+                (row.title or row.uuid) for row in linked_layers[:5]
+            )
+            extra_count = len(linked_layers) - 5
+            suffix = f" and {extra_count} more" if extra_count > 0 else ""
+
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot delete connection '{obj.name}' because it is used by "
+                    f"{len(linked_layers)} layer(s): {layer_names}{suffix}. "
+                    "Please reassign or delete those layers first."
+                ),
+            )
+
+        session.delete(obj)
+        session.commit()
+
+    return {"payload": {"success": True, "msg": "Database connection deleted successfully."}}
 
 # ---------------------------------------------------------------------
 # Dynamic Model Row Endpoints
@@ -461,7 +636,7 @@ async def save_map_info(request: Request, current_user: UserInfo = Depends(AuthU
         raise HTTPException(status_code=400, detail="Invalid payload")
 
     if not hasattr(MapInfo, pk_col):
-        raise HTTPException(status_code=400, detail=f"Invalid LayerInfo PK column: {pk_col}")
+        raise HTTPException(status_code=400, detail=f"Invalid MapInfo PK column: {pk_col}")
 
     try:
         # normalize known JSON fields
@@ -610,7 +785,7 @@ async def save_layer_info(
                     value = int(value) if value not in (None, "") else None
                 elif key == "temporal_res":
                     if isinstance(value, str):
-                        value = datetime.date.fromisoformat(value.strip()[:10]) if value.strip() else None
+                        value = datetime.fromisoformat(value.strip()[:10]).date() if value.strip() else None
 
                 # List / Array Fields
                 elif key in LIST_FIELDS:
@@ -688,9 +863,10 @@ async def save_layer_info(
 # ------------------------------------------------------------------
 @dch_admin_router.get("/check_table_name/")
 async def check_table_name(
-        table_name: str = Query(..., min_length=1, max_length=100),
-        current_user: dict = Depends(AuthUtils.require_role("app_manager")),
+    table_name: str = Query(..., min_length=1, max_length=100),
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
+    require_dch_admin(current_user)
     prefix = DCHUtils.get_app_prefix()
 
     # 1. Normalize and strip any double prefix
@@ -1440,12 +1616,17 @@ async def bulk_update_layer_attribute(
 # Geometry Download & Upload
 # ---------------------------------------------------------------------
 @dch_admin_router.post("/download_geometry/{uuid}/")
-async def download_rows_geometry(uuid: str, payload: dict = Body(...),
-        current_user: UserInfo = Depends(AuthUtils.get_current_user), ):
+async def download_rows_geometry(
+    uuid: str,
+    payload: dict = Body(...),
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
     require_dch_admin(current_user)
     pk_objects = payload.get("pk_objects")
     if not isinstance(pk_objects, list) or not pk_objects:
-        raise HTTPException(status_code=400, detail="pk_objects must be a non-empty list", )
+        raise HTTPException(status_code=400, detail="pk_objects must be a non-empty list")
+
+    tmp_path: Optional[Path] = None
 
     try:
         result = LayerQueryService.get_features_geojson_by_pk_objects(
@@ -1462,12 +1643,10 @@ async def download_rows_geometry(uuid: str, payload: dict = Body(...),
         if gdf.empty:
             raise HTTPException(status_code=404, detail="No valid geometry found for selected row(s)")
 
-        tmp = tempfile.NamedTemporaryFile(suffix=".gpkg", delete=True)
+        tmp = tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False)
         tmp_path = Path(tmp.name)
         tmp.close()
 
-        # layer_name = f"selected_geometry_{uuid[:8]}"
-        # safe_layer_name = layer_name[:60]
         safe_layer_name = tmp_path.stem.replace(" ", "_")
         gdf.to_file(tmp_path, layer=safe_layer_name, driver="GPKG")
 
@@ -1475,12 +1654,19 @@ async def download_rows_geometry(uuid: str, payload: dict = Body(...),
             path=str(tmp_path),
             media_type="application/geopackage+sqlite3",
             filename=f"{safe_layer_name}.gpkg",
+            background=BackgroundTask(cleanup_temp_file, tmp_path),
         )
+
     except HTTPException:
+        if tmp_path:
+            cleanup_temp_file(tmp_path)
         raise
     except Exception as e:
+        if tmp_path:
+            cleanup_temp_file(tmp_path)
         da_logger.exception(f"Failed to download geometry for layer {uuid}: {e}")
         raise HTTPException(status_code=500, detail="Failed to download selected geometry")
+
 
 
 def validate_geometry_bounds(gdf, source_srid: int):

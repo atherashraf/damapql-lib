@@ -18,44 +18,83 @@ from app.damapql.dch.services.layer_info_stac_services import LayerInfoStacServi
 from app.damapql.manage.helpers import (
     _to_bool,
     get_geometry_columns,
+    import_string,
     is_spatial_model,
     to_python_scalar,
 )
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.deps import get_stac_manager
+from app.damapql.utils.adapters.model_utils import ModelUtils
 
 from digitalarzengine.utils.singletons import da_logger
 from settings import DA_APPS, APP_BASE_DIR
 
 
-# Export and import JSON data:
+# Export and import JSON / GeoPackage fixtures:
 #
 #     python -m app.damapql.manage dumpdata --app_label auth --model User --output users_backup.json
+#     python -m app.damapql.manage dumpdata --app_label plra
 #     python -m app.damapql.manage loaddata --app_label auth --file users_backup.json
+#     python -m app.damapql.manage loaddata --app_label plra --yes true
 
 
-def dumpdata(app_label: str, model: str, output: Optional[str] = None):
+def _get_ordered_app_models(app_label: str, ap: dict, module) -> list[type]:
     """
-    Dumps model records to a JSON fixture file, or GeoPackage (.gpkg) if the model is spatial.
-        python -m app.damapql.manage dumpdata --app_label auth --model User --output users_backup.json
-        python -m app.damapql.manage dumpdata --app_label dch --model SpatialTable
+    Return all SQLAlchemy models belonging to `app_label` ordered by foreign-key
+    dependencies (parents before children) using `BaseCls.metadata.sorted_tables`.
     """
-    ap = DA_APPS.get(app_label)
-    if not ap:
-        print(f"❌ App label '{app_label}' not found in DA_APPS.")
-        return
+    models_prefix = f'{ap["path"]}.models'
+    configured_base = ap.get("base")
+    if configured_base is None:
+        BaseCls = DBBase
+    elif isinstance(configured_base, str):
+        BaseCls = import_string(configured_base)
+    else:
+        BaseCls = configured_base
 
-    module = importlib.import_module(f'{ap["path"]}.models')
-    model_class = getattr(module, model)
+    app_models_by_table: dict[str, type] = {}
+    for cls in ModelUtils.get_all_subclasses(BaseCls):
+        if (
+            hasattr(cls, "__tablename__")
+            and hasattr(cls, "__table__")
+            and (
+                cls.__module__ == models_prefix
+                or cls.__module__.startswith(f"{models_prefix}.")
+            )
+        ):
+            app_models_by_table[cls.__tablename__] = cls
+
+    ordered_models: list[type] = []
+    seen: set[type] = set()
+
+    for table in BaseCls.metadata.sorted_tables:
+        cls = app_models_by_table.get(table.name)
+        if cls and cls not in seen:
+            ordered_models.append(cls)
+            seen.add(cls)
+
+    for cls in app_models_by_table.values():
+        if cls not in seen:
+            ordered_models.append(cls)
+            seen.add(cls)
+
+    return ordered_models
+
+
+def _dump_single_model(app_label: str, model_class: type, output_path: Path) -> None:
+    """Dump a single SQLAlchemy model to `.gpkg` (spatial) or `.json` (standard)."""
+    model_name = model_class.__name__
     spatial = is_spatial_model(model_class)
 
-    if output is None:
-        ext = "gpkg" if spatial else "json"
-        output = Path(ap["path"].replace(".", "/")) / "fixtures" / f"{model}.{ext}"
+    # Enforce correct extension for spatial (.gpkg) vs non-spatial (.json) models
+    expected_ext = ".gpkg" if spatial else ".json"
+    if output_path.suffix.lower() != expected_ext:
+        print(
+            f"ℹ️  Adjusting output extension to '{expected_ext}' for "
+            f"{'spatial' if spatial else 'standard'} model '{model_name}'."
+        )
+        output_path = output_path.with_suffix(expected_ext)
 
-    output_path = Path(output)
-    if not output_path.is_absolute():
-        output_path = Path(APP_BASE_DIR) / output_path
     output_path = output_path.resolve()
 
     if output_path.exists():
@@ -102,7 +141,7 @@ def dumpdata(app_label: str, model: str, output: Optional[str] = None):
                 gdf = gpd.GeoDataFrame(columns=cols, geometry=primary_geom_name, crs=f"EPSG:{srid}")
 
             # Store layer name = model name so loaddata knows which model to target
-            gdf.to_file(output_path, layer=model, driver="GPKG")
+            gdf.to_file(output_path, layer=model_name, driver="GPKG")
             print(f"📤 Dumped {len(rows)} spatial records (EPSG:{srid}) to {output_path}")
             return
 
@@ -118,12 +157,88 @@ def dumpdata(app_label: str, model: str, output: Optional[str] = None):
                 for col in model_class.__table__.columns
                 if col.name != pk_name
             }
-            data.append({"model": model, "pk": getattr(obj, pk_name), "fields": fields})
+            data.append({"model": model_name, "pk": getattr(obj, pk_name), "fields": fields})
 
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, default=str)
 
     print(f"📤 Dumped {len(data)} records to {output_path}")
+
+
+def dumpdata(app_label: str, model: Optional[str] = None, output: Optional[str] = None):
+    """
+    Dumps a single model (if `--model` is supplied) or ALL models for `app_label`
+    (in dependency order with `01_`, `02_` prefixes so `loaddata` loads parents first).
+
+        python -m app.damapql.manage dumpdata --app_label auth --model User --output users_backup.json
+        python -m app.damapql.manage dumpdata --app_label plra
+        python -m app.damapql.manage dumpdata --app_label plra --output app/damapql/plra/fixtures
+    """
+    ap = DA_APPS.get(app_label)
+    if not ap:
+        print(f"❌ App label '{app_label}' not found in DA_APPS.")
+        return
+
+    module = importlib.import_module(f'{ap["path"]}.models')
+
+    # -------------------------------------------------------------------------
+    # Mode 1: Dump ALL models of `app_label`
+    # -------------------------------------------------------------------------
+    if model is None:
+        ordered_models = _get_ordered_app_models(app_label, ap, module)
+        if not ordered_models:
+            print(f"⚠️  No models found for app '{app_label}'.")
+            return
+
+        if output is None:
+            target_dir = Path(APP_BASE_DIR) / ap["path"].replace(".", "/") / "fixtures"
+        else:
+            target_dir = Path(output)
+            if not target_dir.is_absolute():
+                target_dir = Path(APP_BASE_DIR) / target_dir
+        target_dir = target_dir.resolve()
+
+        if target_dir.suffix:
+            print(
+                f"❌ When dumping all models for '{app_label}', --output must be a directory path (got '{target_dir}')."
+            )
+            return
+
+        pad = max(2, len(str(len(ordered_models))))
+        print(f"📦 Dumping {len(ordered_models)} model(s) for '{app_label}' into {target_dir}...\n")
+
+        for idx, model_cls in enumerate(ordered_models, start=1):
+            ext = "gpkg" if is_spatial_model(model_cls) else "json"
+            filename = f"{idx:0{pad}d}_{model_cls.__name__}.{ext}"
+            print(f"➡️  [{idx}/{len(ordered_models)}] {model_cls.__name__} -> {filename}")
+            _dump_single_model(
+                app_label=app_label,
+                model_class=model_cls,
+                output_path=target_dir / filename,
+            )
+
+        print(f"\n✅ Finished dumping {len(ordered_models)} model(s) for '{app_label}'.")
+        return
+
+    # -------------------------------------------------------------------------
+    # Mode 2: Dump a SINGLE model
+    # -------------------------------------------------------------------------
+    model_class = getattr(module, model)
+    spatial = is_spatial_model(model_class)
+
+    if output is None:
+        ext = "gpkg" if spatial else "json"
+        output_path = Path(APP_BASE_DIR) / ap["path"].replace(".", "/") / "fixtures" / f"{model}.{ext}"
+    else:
+        output_path = Path(output)
+        if not output_path.is_absolute():
+            output_path = Path(APP_BASE_DIR) / output_path
+
+    _dump_single_model(
+        app_label=app_label,
+        model_class=model_class,
+        output_path=output_path,
+    )
 
 
 def _extract_pk_identity(model_class, payload: dict):
@@ -179,103 +294,101 @@ def _confirm_upsert(session, model_class, payloads: list[dict], yes: bool = Fals
 
     return True
 
-def loaddata(app_label: str, file: str, model: Optional[str] = None, yes: bool = False):
-    """
-    Load records from a JSON or GeoPackage (.gpkg) fixture file with upsert confirmation.
 
-        python -m app.damapql.manage loaddata --app_label dch --file app/damapql/dch/fixtures/layercategory.json
-        python -m app.damapql.manage loaddata --app_label dch --file app/damapql/dch/fixtures/layerqualitylevel.json
-        python -m app.damapql.manage loaddata --app_label dch --file app/damapql/dch/fixtures/SpatialTable.gpkg --yes true
-    """
-    yes = _to_bool(yes)
-    file_path = Path(file)
-    if not file_path.is_absolute():
-        file_path = Path(APP_BASE_DIR) / file_path
-    file_path = file_path.resolve()
-
-    if not file_path.exists() or not file_path.is_file():
-        print(f"❌ Fixture file not found: {file_path}")
-        return
-
-    ap = DA_APPS.get(app_label)
-    if not ap:
-        print(f"❌ App label '{app_label}' not found in DA_APPS.")
-        return
-
-    module = importlib.import_module(f'{ap["path"]}.models')
-
+def _load_single_fixture(
+    app_label: str,
+    module,
+    file_path: Path,
+    model: Optional[str] = None,
+    yes: bool = False,
+) -> None:
+    """Load a single `.json` or `.gpkg` fixture file for `app_label`."""
     # -------------------------------------------------------------------------
-    # Branch 1: GeoPackage (.gpkg)
+    # Branch 1: GeoPackage (.gpkg) — model name comes from GPKG layer metadata
     # -------------------------------------------------------------------------
     if file_path.suffix.lower() == ".gpkg":
         import pyogrio
 
-        layers = pyogrio.list_layers(file_path)
-        target_layer = model or (layers[0][0] if len(layers) > 0 else file_path.stem)
-        model_class = getattr(module, target_layer)
+        layers = [layer_info[0] for layer_info in pyogrio.list_layers(file_path)]
+        if not layers:
+            print(f"❌ No layers found in GeoPackage: {file_path}")
+            return
 
-        gdf = gpd.read_file(file_path, layer=target_layer)
-        geom_cols = get_geometry_columns(model_class)
-        primary_geom_col = geom_cols[0]
-        primary_geom_name = primary_geom_col.name
-        srid = getattr(primary_geom_col.type, "srid", 4326) or 4326
-        secondary_geom_cols = {
-            c.name: (getattr(c.type, "srid", srid) or srid) for c in geom_cols[1:]
-        }
+        target_layers = [model] if model else layers
 
-        active_geom_col = gdf.geometry.name
-        if active_geom_col != primary_geom_name and active_geom_col in gdf.columns:
-            gdf = gdf.rename_geometry(primary_geom_name)
+        for target_layer in target_layers:
+            if not hasattr(module, target_layer):
+                raise AttributeError(
+                    f"GPKG layer '{target_layer}' in '{file_path.name}' "
+                    f"does not match any model in '{module.__name__}'."
+                )
 
-        table_cols = {c.name: c for c in model_class.__table__.columns}
-        payloads = []
+            model_class = getattr(module, target_layer)
+            gdf = gpd.read_file(file_path, layer=target_layer)
 
-        for _, row in gdf.iterrows():
-            payload = {}
-            for col_name, col_obj in table_cols.items():
-                if col_name not in row:
-                    continue
-                val = row[col_name]
+            geom_cols = get_geometry_columns(model_class)
+            primary_geom_col = geom_cols[0]
+            primary_geom_name = primary_geom_col.name
+            srid = getattr(primary_geom_col.type, "srid", 4326) or 4326
+            secondary_geom_cols = {
+                c.name: (getattr(c.type, "srid", srid) or srid) for c in geom_cols[1:]
+            }
 
-                if val is None or (not hasattr(val, "geom_type") and pd.isna(val)):
-                    payload[col_name] = None
-                elif col_name == primary_geom_name:
-                    payload[col_name] = from_shape(val, srid=srid)
-                elif col_name in secondary_geom_cols:
-                    geom_obj = shapely_wkt.loads(val) if isinstance(val, str) else val
-                    payload[col_name] = from_shape(
-                        geom_obj, srid=secondary_geom_cols[col_name]
+            active_geom_col = gdf.geometry.name
+            if active_geom_col != primary_geom_name and active_geom_col in gdf.columns:
+                gdf = gdf.rename_geometry(primary_geom_name)
+
+            table_cols = {c.name: c for c in model_class.__table__.columns}
+            payloads = []
+
+            for _, row in gdf.iterrows():
+                payload = {}
+                for col_name, col_obj in table_cols.items():
+                    if col_name not in row:
+                        continue
+                    val = row[col_name]
+
+                    if val is None or (not hasattr(val, "geom_type") and pd.isna(val)):
+                        payload[col_name] = None
+                    elif col_name == primary_geom_name:
+                        payload[col_name] = from_shape(val, srid=srid)
+                    elif col_name in secondary_geom_cols:
+                        geom_obj = shapely_wkt.loads(val) if isinstance(val, str) else val
+                        payload[col_name] = from_shape(
+                            geom_obj, srid=secondary_geom_cols[col_name]
+                        )
+                    elif isinstance(col_obj.type, (JSON, JSONB)) and isinstance(val, str):
+                        payload[col_name] = json.loads(val)
+                    elif isinstance(col_obj.type, (Uuid, PG_UUID)) and isinstance(val, str):
+                        payload[col_name] = uuid_lib.UUID(val)
+                    else:
+                        payload[col_name] = to_python_scalar(val)
+                payloads.append(payload)
+
+            with DBBase.managed_session(app_label=app_label) as session:
+                try:
+                    if not _confirm_upsert(session, model_class, payloads, yes=yes):
+                        continue
+
+                    for payload in payloads:
+                        session.merge(model_class(**payload))
+
+                    session.commit()
+
+                    from app.damapql.manage.db import reset_pk_sequences
+
+                    reset_pk_sequences(DBBase.get_engine(app_label=app_label), session, {model_class})
+                    print(
+                        f"📥 Upserted {len(payloads)} spatial records for '{target_layer}' from {file_path}"
                     )
-                elif isinstance(col_obj.type, (JSON, JSONB)) and isinstance(val, str):
-                    payload[col_name] = json.loads(val)
-                elif isinstance(col_obj.type, (Uuid, PG_UUID)) and isinstance(val, str):
-                    payload[col_name] = uuid_lib.UUID(val)
-                else:
-                    payload[col_name] = to_python_scalar(val)
-            payloads.append(payload)
-
-        with DBBase.managed_session(app_label=app_label) as session:
-            try:
-                if not _confirm_upsert(session, model_class, payloads, yes=yes):
-                    return
-
-                for payload in payloads:
-                    session.merge(model_class(**payload))
-
-                session.commit()
-
-                from app.damapql.manage.db import reset_pk_sequences
-
-                reset_pk_sequences(DBBase.get_engine(app_label=app_label), session, {model_class})
-                print(f"📥 Upserted {len(payloads)} spatial records from {file_path}")
-            except Exception:
-                session.rollback()
-                print("❌ Spatial data loading failed. Rolling back transaction.")
-                raise
+                except Exception:
+                    session.rollback()
+                    print(f"❌ Spatial data loading failed for layer '{target_layer}'. Rolling back transaction.")
+                    raise
         return
 
     # -------------------------------------------------------------------------
-    # Branch 2: Standard JSON Fixture
+    # Branch 2: Standard JSON Fixture — model name comes from JSON entry["model"]
     # -------------------------------------------------------------------------
     try:
         with open(file_path, "r", encoding="utf-8") as f:
@@ -284,9 +397,10 @@ def loaddata(app_label: str, file: str, model: Optional[str] = None, yes: bool =
         print(f"❌ Failed to read JSON file: {file_path}")
         raise
 
-    # Group payloads by model in case a JSON fixture contains multiple models
     grouped_payloads: dict[type, list[dict]] = {}
     for entry in records:
+        if model and entry.get("model") != model:
+            continue
         model_class = getattr(module, entry["model"])
         pk_name = model_class.__mapper__.primary_key[0].name
         payload = dict(entry.get("fields", {}))
@@ -320,6 +434,78 @@ def loaddata(app_label: str, file: str, model: Optional[str] = None, yes: bool =
             session.rollback()
             print("❌ Data loading failed. Rolling back transaction.")
             raise
+
+
+def loaddata(
+    app_label: str,
+    file: Optional[str] = None,
+    model: Optional[str] = None,
+    yes: bool = False,
+):
+    """
+    Load records from a JSON/GeoPackage (.gpkg) fixture file or an entire fixtures folder.
+    If `file` is omitted, defaults to `<app_path>/fixtures`.
+
+        python -m app.damapql.manage loaddata --app_label dch --file app/damapql/dch/fixtures/layercategory.json
+        python -m app.damapql.manage loaddata --app_label plra --file app/damapql/plra/fixtures --yes true
+        python -m app.damapql.manage loaddata --app_label plra --yes true
+    """
+    yes = _to_bool(yes)
+
+    ap = DA_APPS.get(app_label)
+    if not ap:
+        print(f"❌ App label '{app_label}' not found in DA_APPS.")
+        return
+
+    if file is None:
+        target_path = Path(APP_BASE_DIR) / ap["path"].replace(".", "/") / "fixtures"
+    else:
+        target_path = Path(file)
+        if not target_path.is_absolute():
+            target_path = Path(APP_BASE_DIR) / target_path
+    target_path = target_path.resolve()
+
+    if not target_path.exists():
+        print(f"❌ Fixture path not found: {target_path}")
+        return
+
+    module = importlib.import_module(f'{ap["path"]}.models')
+
+    # Directory mode: load all .json and .gpkg fixtures in sorted order
+    if target_path.is_dir():
+        fixture_files = sorted(
+            p for p in target_path.iterdir()
+            if p.is_file() and p.suffix.lower() in {".json", ".gpkg"}
+        )
+        if not fixture_files:
+            print(f"⏭️  No .json or .gpkg fixtures found in {target_path}")
+            return
+
+        print(f"📂 Found {len(fixture_files)} fixture file(s) in {target_path}")
+        for fixture_file in fixture_files:
+            print(f"\n➡️  Processing: {fixture_file.name}")
+            _load_single_fixture(
+                app_label=app_label,
+                module=module,
+                file_path=fixture_file,
+                model=model,
+                yes=yes,
+            )
+        return
+
+    if not target_path.is_file():
+        print(f"❌ Invalid fixture path: {target_path}")
+        return
+
+    _load_single_fixture(
+        app_label=app_label,
+        module=module,
+        file_path=target_path,
+        model=model,
+        yes=yes,
+    )
+
+
 def create_stac(
     layer_uuid: Optional[str] = None,
     all_layers: bool = False,
@@ -404,7 +590,6 @@ def create_stac(
             print(f"Found {len(layers)} layer(s) in database.\n")
 
             for layer in layers:
-                # Check for prior registration when overwrite=False
                 if not overwrite and (layer.extra_metadata or {}).get("stac_registered"):
                     print(f"  ⏭️  Skipped: {layer.layer_name} (already indexed)")
                     skipped_count += 1

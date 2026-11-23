@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, selectinload
 from starlette import status
 from typing_extensions import Annotated
 
-
+from app.damapql.config_registry import BaseUserAOI, NullUserAOI
 from app.damapql.dch_settings import ACCESS_TOKEN_EXPIRE_MINUTES
 from app.damapql.utils.adapters.deps import get_sync_session
 from app.damapql.utils.crypto import CryptoUtils
@@ -35,10 +35,11 @@ from app.damapql.utils.crypto import CryptoUtils
 from .dtypes import UserCreate, UserInfo, UserUpdate
 from .manager.email_manager import EmailUtils
 from .manager.role_manager import UserRoleManager
-from .models import Profile, Role, User, Department, Organization
+from .models import Department, Organization, Profile, Role, User
 from .utils import AuthUtils, oauth2_scheme
 from ..config_registry import UserAOIService
 from ..dch.utils.df_utils import ManageDataFrameUtils
+from ..utils.adapters.model_utils import ModelUtils
 
 auth_router = APIRouter(tags=["auth"])
 
@@ -63,6 +64,17 @@ def ensure_login_allowed(user: UserInfo) -> None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=INACTIVE_ACCOUNT,
+        )
+
+
+def _require_user_admin(current_user: UserInfo) -> None:
+    if (
+        not current_user.is_superuser
+        and not AuthUtils.has_role(current_user, "app_manager")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to manage users.",
         )
 
 
@@ -111,6 +123,23 @@ class RoleListResponse(BaseModel):
 class CreateRoleRequest(BaseModel):
     name: str
     description: str | None = None
+
+
+class CreateOrganizationRequest(BaseModel):
+    name: str
+    code: str | None = None
+    description: str | None = None
+    dist_id: int | None = None
+    dist_name: str | None = None
+
+
+class CreateDepartmentRequest(BaseModel):
+    name: str
+    organization: str | None = None
+    code: str | None = None
+    description: str | None = None
+    subdiv_id: int | None = None
+    subdiv_name: str | None = None
 
 
 @auth_router.post("/swagger")
@@ -209,6 +238,7 @@ def login_core(
         )
 
     ensure_login_allowed(user_info)
+    user_info = UserAOIService.attach(user_info)
 
     token = TokenResponse(
         accessToken=AuthUtils.create_access_token(normalized_username),
@@ -300,14 +330,7 @@ def create_user(
     background_tasks: BackgroundTasks,
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ) -> UserInfo:
-    if (
-        not current_user.is_superuser
-        and not AuthUtils.has_role(current_user, "app_manager")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to create users.",
-        )
+    _require_user_admin(current_user)
 
     normalized_username = normalize_username(user_data.username)
     normalized_email = user_data.profile_email.strip().lower()
@@ -339,7 +362,6 @@ def create_user(
         )
 
     password = supplied_password or AuthUtils.generate_temp_password(8)
-
     app_fe_url = os.environ.get("APP_FE_URL", "").rstrip("/")
 
     if password_was_provided:
@@ -456,9 +478,22 @@ def create_user(
         )
     except Exception as exc:
         da_logger.exception(f"User created, but AOI sync failed: {exc}")
+        # Clean up newly created User and Profile so retries are not blocked
+        try:
+            with User.managed_session() as cleanup_session:
+                orphan = cleanup_session.query(User).filter(User.id == auth_user_id).first()
+                if orphan:
+                    orphan_profile = orphan.profile
+                    cleanup_session.delete(orphan)
+                    if orphan_profile:
+                        cleanup_session.delete(orphan_profile)
+                    cleanup_session.commit()
+        except Exception as cleanup_exc:
+            da_logger.error(f"Failed to roll back orphan user {auth_username}: {cleanup_exc}")
+
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"User created, but AOI synchronization failed: {exc}",
+            detail=f"AOI synchronization failed: {exc}",
         ) from exc
 
     background_tasks.add_task(
@@ -477,15 +512,7 @@ def update_user(
     user_data: UserUpdate,
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ) -> UserInfo:
-    if (
-        not current_user.is_superuser
-        and not AuthUtils.has_role(current_user, "app_manager")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to update users.",
-        )
-
+    _require_user_admin(current_user)
     normalized_username = normalize_username(username)
 
     try:
@@ -662,20 +689,81 @@ def update_user(
     return UserAOIService.attach(user_info)
 
 
-@auth_router.delete("/delete_user/{username}")
+@auth_router.post("/deactivate_user/{username}")
 def deactivate_user(
     username: str,
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    if (
-        not current_user.is_superuser
-        and not AuthUtils.has_role(current_user, "app_manager")
-    ):
+    """Soft-deactivate a user account while retaining their profile and AOI."""
+    _require_user_admin(current_user)
+    normalized_username = normalize_username(username)
+
+    if normalized_username == current_user.username:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to delete users.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot deactivate your own account.",
         )
 
+    with User.managed_session() as session:
+        user = (
+            session.query(User)
+            .filter(User.username == normalized_username)
+            .first()
+        )
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found.",
+            )
+
+        if user.is_superuser:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Superuser accounts cannot be deactivated.",
+            )
+
+        user.is_active = False
+        user.save(session=session)
+
+    return {"detail": "User deactivated successfully."}
+
+
+@auth_router.post("/reactivate_user/{username}")
+def reactivate_user(
+    username: str,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    """Re-enable a deactivated user account."""
+    _require_user_admin(current_user)
+    normalized_username = normalize_username(username)
+
+    with User.managed_session() as session:
+        user = (
+            session.query(User)
+            .filter(User.username == normalized_username)
+            .first()
+        )
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found.",
+            )
+
+        user.is_active = True
+        user.save(session=session)
+
+    return {"detail": "User reactivated successfully."}
+
+
+@auth_router.delete("/delete_user/{username}")
+def delete_user(
+    username: str,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    """Permanently delete a user, their profile, roles, and AOI assignment."""
+    _require_user_admin(current_user)
     normalized_username = normalize_username(username)
 
     if normalized_username == current_user.username:
@@ -703,11 +791,19 @@ def deactivate_user(
                 detail="Superuser accounts cannot be deleted.",
             )
 
-        user.is_active = False
-        user.is_verified = False
-        user.save(session=session)
+        user_id = user.id
+        profile = user.profile
 
-    return {"detail": "User deactivated successfully."}
+        # 1. Remove application-specific AOI record
+        UserAOIService.delete(user_id)
+
+        # 2. Permanently remove user (cascades auth_user_role) and profile
+        session.delete(user)
+        if profile:
+            session.delete(profile)
+        session.commit()
+
+    return {"detail": "User deleted permanently."}
 
 
 @auth_router.post("/activate-account")
@@ -794,7 +890,6 @@ def get_user_list(
                 ),
                 selectinload(User.roles),
             )
-            # .filter(User.is_active.is_(True))
         )
 
         if current_user.is_superuser:
@@ -816,7 +911,10 @@ def get_user_list(
             )
 
         users = query.all()
-        users_info = [user.to_object() for user in users]
+        users_info = [
+            UserAOIService.attach(user.to_object())
+            for user in users
+        ]
 
     return UserListResponse(users=users_info)
 
@@ -826,15 +924,7 @@ def set_user_roles(
     payload: SetRolesRequest,
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    if not (
-        current_user.is_superuser
-        or AuthUtils.has_role(current_user, "app_manager")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied",
-        )
-
+    _require_user_admin(current_user)
     normalized_username = normalize_username(payload.username)
 
     with User.managed_session() as session:
@@ -887,14 +977,7 @@ def set_user_roles(
 def get_roles_list(
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ) -> RoleListResponse:
-    if not (
-        current_user.is_superuser
-        or AuthUtils.has_role(current_user, "app_manager")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied",
-        )
+    _require_user_admin(current_user)
 
     with User.managed_session() as session:
         roles = (
@@ -935,7 +1018,6 @@ def create_role(
             .first()
         )
 
-
         if existing_role:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -947,10 +1029,6 @@ def create_role(
             description=clean_str(payload.description),
             is_active=True,
         )
-
-        # session.add(role)
-        # session.flush()
-        # session.refresh(role)
         role.save(session=session)
 
         return {
@@ -963,16 +1041,12 @@ def create_role(
         }
 
 
-
-
 @auth_router.get("/users/grid")
 def get_users_grid(
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    if not current_user.is_superuser and not AuthUtils.has_role(current_user, "app_manager"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-
-    from app.damapql.config_registry.aoi.service import UserAOIService
+    _require_user_admin(current_user)
+    has_aoi = BaseUserAOI.get_implementation() is not NullUserAOI
 
     with User.managed_session() as session:
         users = (
@@ -989,31 +1063,33 @@ def get_users_grid(
 
         rows = []
         for u in users:
-            info = UserAOIService.attach(u.to_object())
-            rows.append(
-                {
-                    "id": u.id,
-                    "username": u.username,
-                    "profile_name": u.profile.name if u.profile else "",
-                    "profile_email": u.profile.email if u.profile else "",
-                    "profile_contact": u.profile.contact if u.profile else "",
-                    "designation": u.profile.designation if u.profile else "",
-                    "roles": ", ".join(r.name for r in (u.roles or [])),
-                    "organization": u.profile.organization.name if (u.profile and u.profile.organization) else "",
-                    "department": u.profile.department.name if (u.profile and u.profile.department) else "",
-                    "aoi_level": getattr(info, "aoi_level", "province"),
-                    "is_active": u.is_active,
-                    "is_verified": u.is_verified,
-                }
-            )
+            info = UserAOIService.attach(u.to_object()) if has_aoi else u.to_object()
+            row = {
+                "id": u.id,
+                "username": u.username,
+                "profile_name": u.profile.name if u.profile else "",
+                "profile_email": u.profile.email if u.profile else "",
+                "profile_contact": u.profile.contact if u.profile else "",
+                "designation": u.profile.designation if u.profile else "",
+                "roles": ", ".join(r.name for r in (u.roles or [])),
+                "organization": u.profile.organization.name if (u.profile and u.profile.organization) else "",
+                "department": u.profile.department.name if (u.profile and u.profile.department) else "",
+                "is_active": u.is_active,
+                "is_verified": u.is_verified,
+            }
+            if has_aoi:
+                row["aoi_level"] = getattr(info, "aoi_level", "province")
+            rows.append(row)
 
-        df = pd.DataFrame(rows) if rows else pd.DataFrame(
-            columns=[
-                "id", "username", "profile_name", "profile_email", "profile_contact",
-                "designation", "roles", "organization", "department", "aoi_level",
-                "is_active", "is_verified",
-            ]
-        )
+        base_cols = [
+            "id", "username", "profile_name", "profile_email", "profile_contact",
+            "designation", "roles", "organization", "department",
+        ]
+        if has_aoi:
+            base_cols.append("aoi_level")
+        base_cols.extend(["is_active", "is_verified"])
+
+        df = pd.DataFrame(rows, columns=base_cols)
         return {"payload": ManageDataFrameUtils.grid_response(df, pkCols=["username"])}
 
 
@@ -1021,8 +1097,7 @@ def get_users_grid(
 def get_user_admin_meta(
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    if not current_user.is_superuser and not AuthUtils.has_role(current_user, "app_manager"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    _require_user_admin(current_user)
 
     with User.managed_session() as session:
         roles = [
@@ -1052,36 +1127,13 @@ def get_user_admin_meta(
             }
         }
 
-class CreateOrganizationRequest(BaseModel):
-    name: str
-    code: str | None = None
-    description: str | None = None
-    dist_id: int | None = None
-    dist_name: str | None = None
-
-
-class CreateDepartmentRequest(BaseModel):
-    name: str
-    organization: str | None = None
-    code: str | None = None
-    description: str | None = None
-    subdiv_id: int | None = None
-    subdiv_name: str | None = None
-
 
 @auth_router.post("/create_organization")
 def create_organization(
     payload: CreateOrganizationRequest,
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    if not (
-        current_user.is_superuser
-        or AuthUtils.has_role(current_user, "app_manager")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to create organizations.",
-        )
+    _require_user_admin(current_user)
 
     org_name = clean_str(payload.name)
     if not org_name:
@@ -1102,14 +1154,18 @@ def create_organization(
                 detail=f"Organization '{org_name}' already exists.",
             )
 
-        org = Organization(
-            name=org_name,
-            code=clean_str(payload.code),
-            description=clean_str(payload.description),
-            dist_id=payload.dist_id,
-            dist_name=clean_str(payload.dist_name),
-            is_active=True,
+        org_kwargs = ModelUtils.filter_valid_kwargs(
+            Organization,
+            {
+                "name": org_name,
+                "code": clean_str(payload.code),
+                "description": clean_str(payload.description),
+                "dist_id": payload.dist_id,
+                "dist_name": clean_str(payload.dist_name),
+                "is_active": True,
+            },
         )
+        org = Organization(**org_kwargs)
         org.save(session=session)
 
         return {
@@ -1117,7 +1173,7 @@ def create_organization(
             "organization": {
                 "id": org.id,
                 "name": org.name,
-                "code": org.code,
+                "code": getattr(org, "code", None),
             },
         }
 
@@ -1127,14 +1183,7 @@ def create_department(
     payload: CreateDepartmentRequest,
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    if not (
-        current_user.is_superuser
-        or AuthUtils.has_role(current_user, "app_manager")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to create departments.",
-        )
+    _require_user_admin(current_user)
 
     dept_name = clean_str(payload.name)
     if not dept_name:
@@ -1167,15 +1216,19 @@ def create_department(
                 detail=f"Department '{dept_name}' already exists.",
             )
 
-        dept = Department(
-            name=dept_name,
-            organization_id=org_obj.id if org_obj else None,
-            code=clean_str(payload.code),
-            description=clean_str(payload.description),
-            subdiv_id=payload.subdiv_id,
-            subdiv_name=clean_str(payload.subdiv_name),
-            is_active=True,
+        dept_kwargs = ModelUtils.filter_valid_kwargs(
+            Department,
+            {
+                "name": dept_name,
+                "organization_id": org_obj.id if org_obj else None,
+                "code": clean_str(payload.code),
+                "description": clean_str(payload.description),
+                "subdiv_id": payload.subdiv_id,
+                "subdiv_name": clean_str(payload.subdiv_name),
+                "is_active": True,
+            },
         )
+        dept = Department(**dept_kwargs)
         dept.save(session=session)
 
         return {
@@ -1187,6 +1240,129 @@ def create_department(
             },
         }
 
+
+class ForgotPasswordRequest(BaseModel):
+    username: str
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+@auth_router.post("/forgot-password")
+@auth_router.post("/forgot-password/")
+def forgot_password(
+    data: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
+):
+    normalized_username = normalize_username(data.username)
+
+    if not normalized_username:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username is required.",
+        )
+
+    generic_response = {
+        "detail": "If an active account exists for that username, a password reset link has been sent."
+    }
+
+    with User.managed_session() as session:
+        user = (
+            session.query(User)
+            .options(selectinload(User.profile))
+            .filter(User.username == normalized_username)
+            .first()
+        )
+
+        # Return generic success message even if user does not exist to prevent username enumeration
+        if not user or not user.is_active or not user.profile or not user.profile.email:
+            return generic_response
+
+        reset_token = AuthUtils.create_access_token(
+            subject=user.username,
+            expires_delta=timedelta(minutes=30),
+        )
+        app_fe_url = os.environ.get("APP_FE_URL", "").rstrip("/")
+        reset_url = f"{app_fe_url}/reset-password?token={reset_token}"
+
+        email_subject, email_body = EmailUtils.get_email_subject_and_body(
+            email_type="reset_password",
+            params={
+                "profile_name": user.profile.name or user.username,
+                "reset_url": reset_url,
+            },
+        )
+
+        background_tasks.add_task(
+            EmailUtils.send_email_background,
+            user.profile.email,
+            email_subject,
+            email_body,
+        )
+
+    return generic_response
+
+
+@auth_router.post("/reset-password")
+@auth_router.post("/reset-password/")
+def reset_password(
+    data: ResetPasswordRequest,
+    session: Session = Depends(get_sync_session),
+):
+    new_password = data.new_password.strip()
+
+    if len(new_password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 6 characters.",
+        )
+
+    try:
+        payload = AuthUtils.decode_token(data.token)
+        username = payload.get("sub")
+
+        if not username:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid password reset link.",
+            )
+
+        user = (
+            session.query(User)
+            .filter(User.username == normalize_username(username))
+            .first()
+        )
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found.",
+            )
+
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is inactive.",
+            )
+
+        user.password = CryptoUtils().encrypt_txt(new_password)
+        user.is_verified = True
+        user.save(session=session)
+
+        return {"detail": "Password has been reset successfully."}
+
+    except ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Password reset link has expired.",
+        ) from exc
+
+    except (InvalidTokenError, DecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid password reset link.",
+        ) from exc
 
 for route in auth_router.routes:
     route.include_in_schema = False

@@ -42,8 +42,23 @@ DCH_DATABASES = {
         "password": os.environ.get("DB_PASSWORD")
     }
 }
-MINIO_ENDPOINT=os.getenv("MINIO_ENDPOINT")
-MINIO_ACCESS_KEY=os.getenv("MINIO_ACCESS_KEY")
-MINIO_SECRET_KEY=os.getenv("MINIO_SECRET_KEY")
-MINIO_SECURE=os.getenv("MINIO_SECURE")
-MINIO_BUCKET_NAME=os.getenv("MINIO_BUCKET_NAME")
+
+MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "127.0.0.1:9000")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY")
+MINIO_SECURE = os.getenv("MINIO_SECURE", "false").strip().lower() in ("1", "true", "yes", "on")
+MINIO_BUCKET_NAME = os.getenv("MINIO_BUCKET_NAME", "plra")
+
+
+
+
+FE_HOST = os.environ.get("FE_HOST", "127.0.0.1")
+FE_PORT = os.environ.get("FE_PORT", "5173")
+FE_PROTOCOL = os.environ.get("FE_PROTOCOL", "http")
+
+APP_FE_URL = os.environ.get(
+        "APP_FE_URL",
+        f"{FE_PROTOCOL}://{FE_HOST}:{FE_PORT}" if FE_PORT else f"{FE_PROTOCOL}://{FE_HOST}",
+    )
+
+EMAIL_TEAM_NAME = os.environ.get("EMAIL_TEAM_NAME", f"{APP_NAME} Team"),

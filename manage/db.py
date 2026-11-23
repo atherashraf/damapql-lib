@@ -49,23 +49,32 @@ Important Notes:
 
 Example:
     python -m app.damapql.manage create_dch_databases
-2. Create database tables:
 
+2. Create / synchronize database tables:
     python -m app.damapql.manage sync_schema --app_label auth
     python -m app.damapql.manage sync_schema --model_name WASAComplaint
     python -m app.damapql.manage sync_schema --table_name tbl_wasa_complaints
+
+3. Introspect existing tables into DBBase SQLAlchemy models:
+    python -m app.damapql.manage inspectdb --app_label plra --schema public --strip_prefix plra_
 """
 import importlib
+import pkgutil
+import re
+from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import URL, create_engine, text
+from sqlalchemy import URL, create_engine, inspect as sa_inspect, text
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.damapql.dch.models import DBConnection
-from app.damapql.dch_settings import DCH_DATABASES
+from app.damapql.dch_settings import DCH_DATABASES, DCH_DATA_DB_KEY
 from app.damapql.manage.helpers import import_string
 from app.damapql.utils.adapters.db import DBBase
+from app.damapql.utils.adapters.deps import ExternalEngineRegistry
 from app.damapql.utils.adapters.model_utils import ModelUtils
 from app.damapql.utils.adapters.table_schema_update import TableSchemaUpdater
+from app.damapql.utils.crypto import CryptoUtils
 from digitalarzengine.utils.singletons import da_logger
 from settings import DA_APPS, DATABASES
 
@@ -175,9 +184,13 @@ def get_model_app_info(model_cls):
     model_module = getattr(model_cls, "__module__", "")
 
     for app_label, app_config in DA_APPS.items():
-        models_prefix = f'{app_config["path"]}.models'
+        app_path = app_config["path"]
+        valid_prefixes = (f"{app_path}.models", f"{app_path}.config")
 
-        if not (model_module == models_prefix or model_module.startswith(f"{models_prefix}.")):
+        if not any(
+            model_module == prefix or model_module.startswith(f"{prefix}.")
+            for prefix in valid_prefixes
+        ):
             continue
 
         configured_base = app_config.get("base")
@@ -261,8 +274,20 @@ def sync_schema(*, app_label: str | None = None, model_name: str | None = None, 
         if not ap:
             raise ValueError(f"App label '{selected_app_label}' not found.")
 
-        models_prefix = f'{ap["path"]}.models'
-        importlib.import_module(models_prefix)
+        app_path = ap["path"]
+        valid_prefixes = (f"{app_path}.models", f"{app_path}.config")
+
+        for prefix in valid_prefixes:
+            try:
+                mod = importlib.import_module(prefix)
+                if hasattr(mod, "__path__"):
+                    for _, submod_name, _ in pkgutil.walk_packages(
+                            mod.__path__, prefix=f"{prefix}."
+                    ):
+                        importlib.import_module(submod_name)
+            except ModuleNotFoundError as e:
+                if e.name != prefix:
+                    raise
 
         configured_base = ap.get("base")
 
@@ -277,14 +302,16 @@ def sync_schema(*, app_label: str | None = None, model_name: str | None = None, 
             cls.__tablename__
             for cls in ModelUtils.get_all_subclasses(BaseCls)
             if hasattr(cls, "__tablename__")
-               and (
-                       cls.__module__ == models_prefix
-                       or cls.__module__.startswith(f"{models_prefix}.")
-               )
+               and any(
+                cls.__module__ == prefix
+                or cls.__module__.startswith(f"{prefix}.")
+                for prefix in valid_prefixes
+            )
         }
 
         selected_tables = [
-            t for t in BaseCls.metadata.sorted_tables
+            t
+            for t in BaseCls.metadata.sorted_tables
             if t.name in app_table_names
                or any(fk.column.table.name in app_table_names for fk in t.foreign_keys)
         ]
@@ -413,38 +440,120 @@ def reset_pk_sequences(engine, session, touched_models):
             session.execute(text("SELECT setval(:seq, :v)"), {"seq": seq, "v": max_id})
     session.commit()
 
-def add_db_connection(db_key: Optional[str] = None):
+
+def add_db_connection(
+    db_key: Optional[str] = None,
+    update: bool = False,
+):
     """
-    Add DB Connections:
-            python -m app.damapql.manage add_db_connection
-            python -m app.damapql.manage add_db_connection --db_key wasa_data
-            python -m app.damapql.manage update_db_connection_localhost --ip 139.16.34.33
+    Register database connections from DCH_DATABASES (or DATABASES) into `dch_db_connection`.
+    Ensures DCH_DATA_DB_KEY is registered first and matches DBConnection.get_connection_name(db_name, host).
+
+    CLI Usage:
+        python -m app.damapql.manage add_db_connection
+        python -m app.damapql.manage add_db_connection --db_key dch_data
+        python -m app.damapql.manage add_db_connection --update
+        python -m app.damapql.manage update_db_connection_localhost --ip 139.16.34.33
     """
+    # Merge DATABASES and DCH_DATABASES so lookup works whether db_key lives in either dict
+    combined_sources = {**DATABASES, **DCH_DATABASES}
+
+    if db_key is not None:
+        if db_key not in combined_sources:
+            print(f"❌ db_key '{db_key}' does not exist in DCH_DATABASES or DATABASES.")
+            return
+        ordered_keys = [db_key]
+    else:
+        # Process DCH_DATA_DB_KEY first, followed by remaining DCH_DATABASES keys
+        ordered_keys = []
+        if DCH_DATA_DB_KEY and DCH_DATA_DB_KEY in DCH_DATABASES:
+            ordered_keys.append(DCH_DATA_DB_KEY)
+        for k in DCH_DATABASES.keys():
+            if k not in ordered_keys:
+                ordered_keys.append(k)
+
+    created_count = 0
+    updated_count = 0
+    skipped_count = 0
 
     with DBConnection.managed_session() as session:
-        source = DCH_DATABASES if db_key is None else DATABASES
-
-        keys = source.keys() if db_key is None else [db_key]
-
-        for key in keys:
-            da_logger.info(f"working on db_key :{key}")
-            if key not in source:
-                da_logger.info(f"db_key {key} does not exist.")
+        for key in ordered_keys:
+            if "cache" in key.lower():
+                print(f"⏭️  Skipping '{key}' (cache entry)")
+                skipped_count += 1
                 continue
 
-            existing = session.query(DBConnection).filter_by(name=key).first()
+            raw_cfg = combined_sources.get(key)
+            if not isinstance(raw_cfg, dict):
+                print(f"⏭️  Skipping '{key}' (not a database configuration dict)")
+                skipped_count += 1
+                continue
+
+            engine_name = str(raw_cfg.get("engine", "postgresql")).lower()
+            if engine_name != "postgresql":
+                print(f"⏭️  Skipping '{key}' (engine={engine_name})")
+                skipped_count += 1
+                continue
+
+            host = raw_cfg.get("host")
+            port = str(raw_cfg.get("port") or "5432")
+            db_name = raw_cfg.get("name")
+            db_user = raw_cfg.get("user")
+            raw_password = raw_cfg.get("password")
+
+            if not all([host, db_name, db_user, raw_password]):
+                print(f"❌ Invalid or incomplete configuration for '{key}'")
+                skipped_count += 1
+                continue
+
+            # Use the canonical connection name expected by DBConnection.get_or_create_from_db_key
+            conn_name = DBConnection.get_connection_name(db_name, host)
+            encrypted_password = CryptoUtils().encrypt_txt(str(raw_password))
+
+            params = {
+                "engine": engine_name,
+                "host": host,
+                "port": port,
+                "user": db_user,
+                "password": encrypted_password,
+                "name": db_name,
+            }
+
+            existing = (
+                session.query(DBConnection)
+                .filter(DBConnection.name == conn_name)
+                .first()
+            )
+
+            is_primary = (key == DCH_DATA_DB_KEY)
+            tag = " [DCH_DATA_DB_KEY]" if is_primary else ""
+
             if existing:
-                da_logger.info(f"Database Connection {key} already exists.")
-                continue
-            if key not in source:
-                da_logger.info(f"Database Connection {key} does not exist.")
-            if "cache" not in key:
-                db_info = source[key]
-                name = f"{key}_{db_info['host']}"
-                if "password" in db_info:
-                    db_info["password"] = CryptoUtils().encrypt_txt(db_info["password"])
-                db_connection = DBConnection(name=name, params=db_info)
-                db_connection.save(session=session)
+                if not update:
+                    print(f"⏭️  Connection '{conn_name}' ({key}{tag}) already exists (use --update to overwrite).")
+                    skipped_count += 1
+                    continue
+
+                existing.params = params
+                flag_modified(existing, "params")
+                if hasattr(ExternalEngineRegistry, "remove"):
+                    ExternalEngineRegistry.remove(conn_name)
+                print(f"🔄 Updated DBConnection '{conn_name}' ({key}{tag})")
+                updated_count += 1
+            else:
+                db_conn = DBConnection(name=conn_name, params=params)
+                session.add(db_conn)
+                print(f"✅ Added DBConnection '{conn_name}' ({key}{tag})")
+                created_count += 1
+
+        session.commit()
+
+    print("\n========================================")
+    print("DBConnection Sync Summary")
+    print("========================================")
+    print(f"Created : {created_count}")
+    print(f"Updated : {updated_count}")
+    print(f"Skipped : {skipped_count}")
 
 
 def update_db_connection_localhost(ip: str):
@@ -461,3 +570,333 @@ def update_db_connection_localhost(ip: str):
                 da_logger.info(f"Updated {conn.name}: {host} -> {ip}")
 
         session.commit()
+
+
+# =====================================================================
+# InspectDB: Generate SQLAlchemy 2.0 Models Inheriting from DBBase
+# =====================================================================
+def _snake_to_pascal(name: str) -> str:
+    """Convert snake_case table name to PascalCase class name."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", name)
+    parts = [p for p in cleaned.split("_") if p]
+    return "".join(p[0].upper() + p[1:] for p in parts) or "GeneratedModel"
+
+
+def _map_sa_column_type(col_info: dict) -> tuple[str, str, set[str]]:
+    """
+    Map an inspected SQLAlchemy column dict to:
+      (python_type_hint, sa_column_type_expr, required_imports)
+    """
+    col_type = col_info["type"]
+    type_str = str(col_type).upper()
+    imports: set[str] = set()
+
+    # PostGIS Geometry / Geography
+    if "GEOMETRY" in type_str or "GEOGRAPHY" in type_str:
+        is_geog = "GEOGRAPHY" in type_str
+        geo_cls = "Geography" if is_geog else "Geometry"
+        imports.add(f"from geoalchemy2 import {geo_cls}")
+
+        geom_type = getattr(col_type, "geometry_type", None) or "GEOMETRY"
+        srid = getattr(col_type, "srid", None)
+        args = [f'geometry_type="{str(geom_type).upper()}"']
+        if srid not in (None, -1, 0):
+            args.append(f"srid={int(srid)}")
+        args.append("spatial_index=False")
+        return "Any", f"{geo_cls}({', '.join(args)})", imports
+
+    # UUID
+    if "UUID" in type_str:
+        imports.add("import uuid")
+        imports.add("from sqlalchemy.dialects.postgresql import UUID")
+        return "uuid.UUID", "UUID(as_uuid=True)", imports
+
+    # JSON / JSONB
+    if "JSONB" in type_str:
+        imports.add("from sqlalchemy.dialects.postgresql import JSONB")
+        return "dict", "JSONB", imports
+    if "JSON" in type_str:
+        imports.add("from sqlalchemy import JSON")
+        return "dict", "JSON", imports
+
+    # Numeric / Boolean / Text / Temporal
+    if "BIGINT" in type_str or "INT8" in type_str:
+        imports.add("from sqlalchemy import BigInteger")
+        return "int", "BigInteger", imports
+    if "SMALLINT" in type_str or "INT2" in type_str:
+        imports.add("from sqlalchemy import SmallInteger")
+        return "int", "SmallInteger", imports
+    if "INT" in type_str:
+        imports.add("from sqlalchemy import Integer")
+        return "int", "Integer", imports
+    if "BOOL" in type_str:
+        imports.add("from sqlalchemy import Boolean")
+        return "bool", "Boolean", imports
+    if any(k in type_str for k in ("DOUBLE", "FLOAT", "REAL")):
+        imports.add("from sqlalchemy import Float")
+        return "float", "Float", imports
+    if any(k in type_str for k in ("NUMERIC", "DECIMAL")):
+        precision = getattr(col_type, "precision", None)
+        scale = getattr(col_type, "scale", None)
+        imports.add("from decimal import Decimal")
+        imports.add("from sqlalchemy import Numeric")
+        if precision is not None and scale is not None:
+            return "Decimal", f"Numeric({precision}, {scale})", imports
+        return "Decimal", "Numeric", imports
+    if "TIMESTAMP" in type_str or "DATETIME" in type_str:
+        tz = getattr(col_type, "timezone", False)
+        imports.add("from datetime import datetime")
+        imports.add("from sqlalchemy import DateTime")
+        return "datetime", f"DateTime(timezone={tz})" if tz else "DateTime", imports
+    if type_str == "DATE":
+        imports.add("from datetime import date")
+        imports.add("from sqlalchemy import Date")
+        return "date", "Date", imports
+    if "VARCHAR" in type_str or "CHARACTER VARYING" in type_str:
+        length = getattr(col_type, "length", None)
+        imports.add("from sqlalchemy import String")
+        return "str", f"String({length})" if length else "String", imports
+    if "TEXT" in type_str or "CHAR" in type_str:
+        imports.add("from sqlalchemy import String")
+        return "str", "String", imports
+    if "BYTEA" in type_str or "BLOB" in type_str:
+        imports.add("from sqlalchemy import LargeBinary")
+        return "bytes", "LargeBinary", imports
+
+    imports.add("from sqlalchemy import String")
+    return "Any", "String", imports
+
+
+def inspectdb(
+    *,
+    db_key: str = "default",
+    app_label: Optional[str] = None,
+    schema: Optional[str] = "public",
+    tables: Optional[str] = None,
+    output: Optional[str] = None,
+    strip_prefix: Optional[str] = None,
+):
+    """
+    Introspect database tables and generate SQLAlchemy 2.0 models inheriting from DBBase.
+    --strip_prefix plra_
+    CLI Usage:
+        python -m app.damapql.manage inspectdb --db_key default --tables plra_division,plra_district
+        python -m app.damapql.manage inspectdb --app_label plra --schema public --strip_prefix plra_ --output app/damapql/plra/models_generated.py
+    """
+    if app_label:
+        ap = DA_APPS.get(app_label.strip())
+        if not ap:
+            raise ValueError(f"App label '{app_label}' not found in DA_APPS.")
+        db_key = ap.get("db_key") or db_key
+
+    engine = DBBase.get_engine(db_key=db_key)
+    inspector = sa_inspect(engine)
+
+    all_tables = inspector.get_table_names(schema=schema)
+    if tables:
+        requested = [t.strip() for t in tables.split(",") if t.strip()]
+        missing = [t for t in requested if t not in all_tables]
+        if missing:
+            raise ValueError(
+                f"Table(s) not found in schema '{schema}': {', '.join(missing)}"
+            )
+        target_tables = requested
+    else:
+        ignored = {
+            "spatial_ref_sys",
+            "geography_columns",
+            "geometry_columns",
+            "raster_columns",
+            "raster_overviews",
+        }
+        target_tables = [t for t in all_tables if t not in ignored]
+
+    if not target_tables:
+        print(f"⚠️  No tables found to inspect in schema '{schema}'.")
+        return
+
+    # Map table_name -> generated PascalCase class name for relationship wiring
+    table_to_class: dict[str, str] = {}
+    for tbl in target_tables:
+        raw_name = (
+            tbl[len(strip_prefix) :]
+            if (strip_prefix and tbl.startswith(strip_prefix))
+            else tbl
+        )
+        table_to_class[tbl] = _snake_to_pascal(raw_name)
+
+    collected_imports: set[str] = {
+        "from typing import Any, List, Optional",
+        "from sqlalchemy import Index, ForeignKey",
+        "from sqlalchemy.orm import Mapped, mapped_column, relationship",
+        "from app.damapql.utils.adapters.db import DBBase",
+    }
+
+    reverse_rels: dict[str, list[str]] = {tbl: [] for tbl in target_tables}
+    model_blocks: list[tuple[str, list[str], list[str]]] = []
+
+    for tbl in target_tables:
+        cls_name = table_to_class[tbl]
+        columns = inspector.get_columns(tbl, schema=schema)
+        pk_info = inspector.get_pk_constraint(tbl, schema=schema) or {}
+        pk_cols = set(pk_info.get("constrained_columns") or [])
+        fks = inspector.get_foreign_keys(tbl, schema=schema) or []
+        indexes = inspector.get_indexes(tbl, schema=schema) or []
+        uniques = inspector.get_unique_constraints(tbl, schema=schema) or []
+
+        unique_single_cols = {
+            uq["column_names"][0]
+            for uq in uniques
+            if len(uq.get("column_names") or []) == 1
+        }
+        indexed_single_cols = {
+            idx["column_names"][0]
+            for idx in indexes
+            if len(idx.get("column_names") or []) == 1
+            and not idx.get("unique")
+            and (idx.get("dialect_options") or {})
+            .get("postgresql_using", "")
+            .lower()
+            != "gist"
+        }
+
+        # Map local col -> single-column FK spec
+        col_fk_map: dict[str, dict] = {}
+        for fk in fks:
+            c_cols = fk.get("constrained_columns") or []
+            r_cols = fk.get("referred_columns") or []
+            if len(c_cols) == 1 and len(r_cols) == 1:
+                col_fk_map[c_cols[0]] = {
+                    "referred_schema": fk.get("referred_schema") or schema,
+                    "referred_table": fk.get("referred_table"),
+                    "referred_col": r_cols[0],
+                    "ondelete": (fk.get("options") or {}).get("ondelete"),
+                }
+
+        # Build __table_args__ (GiST spatial indexes + schema)
+        table_arg_items: list[str] = []
+        geom_col_names: set[str] = set()
+        for col in columns:
+            if any(k in str(col["type"]).upper() for k in ("GEOMETRY", "GEOGRAPHY")):
+                geom_col_names.add(col["name"])
+                table_arg_items.append(
+                    f'Index("sidx_{tbl}_{col["name"]}", "{col["name"]}", postgresql_using="gist")'
+                )
+        if schema:
+            table_arg_items.append(f'{{"schema": "{schema}"}}')
+
+        lines: list[str] = [
+            "# ============================================================",
+            f"# {cls_name}",
+            "# ============================================================",
+            f"class {cls_name}(DBBase):",
+            f'    __tablename__ = "{tbl}"',
+        ]
+        if len(table_arg_items) == 1 and schema:
+            lines.append(f"    __table_args__ = {table_arg_items[0]}")
+        elif table_arg_items:
+            joined_args = ",\n        ".join(table_arg_items)
+            lines.append(f"    __table_args__ = (\n        {joined_args},\n    )")
+
+        lines.append("")
+
+        fk_relationships: list[str] = []
+
+        for col in columns:
+            c_name = col["name"]
+            is_pk = c_name in pk_cols
+            nullable = col.get("nullable", True) and not is_pk
+            py_type, sa_type_expr, col_imports = _map_sa_column_type(col)
+            collected_imports.update(col_imports)
+
+            mapped_args: list[str] = [sa_type_expr]
+
+            if c_name in col_fk_map:
+                fk = col_fk_map[c_name]
+                ref_prefix = (
+                    f'{fk["referred_schema"]}.' if fk["referred_schema"] else ""
+                )
+                fk_target = f'{ref_prefix}{fk["referred_table"]}.{fk["referred_col"]}'
+                if fk.get("ondelete"):
+                    mapped_args.append(
+                        f'ForeignKey("{fk_target}", ondelete="{fk["ondelete"].upper()}")'
+                    )
+                else:
+                    mapped_args.append(f'ForeignKey("{fk_target}")')
+
+                # Wire ORM relationship if referred table is in target_tables
+                ref_tbl = fk["referred_table"]
+                if ref_tbl in table_to_class:
+                    ref_cls = table_to_class[ref_tbl]
+                    rel_attr = re.sub(r"_id$", "", c_name)
+                    if rel_attr == c_name:
+                        rel_attr = f"{rel_attr}_rel"
+                    back_attr = f"{tbl}_items"
+                    fk_relationships.append(
+                        f'    {rel_attr}: Mapped[Optional["{ref_cls}"]] = relationship('
+                        f'foreign_keys=[{c_name}], back_populates="{back_attr}")'
+                    )
+                    reverse_rels[ref_tbl].append(
+                        f'    {back_attr}: Mapped[List["{cls_name}"]] = relationship('
+                        f'foreign_keys="[{cls_name}.{c_name}]", back_populates="{rel_attr}")'
+                    )
+
+            if is_pk:
+                mapped_args.append("primary_key=True")
+                if col.get("autoincrement") is False:
+                    mapped_args.append("autoincrement=False")
+            else:
+                if c_name in unique_single_cols:
+                    mapped_args.append("unique=True")
+                if (
+                    c_name in indexed_single_cols or c_name in col_fk_map
+                ) and c_name not in geom_col_names:
+                    mapped_args.append("index=True")
+                if nullable:
+                    mapped_args.append("nullable=True")
+
+            hint = f"Optional[{py_type}]" if nullable else py_type
+            lines.append(
+                f"    {c_name}: Mapped[{hint}] = mapped_column({', '.join(mapped_args)})"
+            )
+
+        model_blocks.append((tbl, lines, fk_relationships))
+
+    # Assemble final Python source with sorted imports & relationships
+    std_imports = sorted(
+        i
+        for i in collected_imports
+        if i.startswith(("import ", "from datetime", "from decimal", "from typing"))
+    )
+    third_party_imports = sorted(
+        i
+        for i in collected_imports
+        if i.startswith(("from geoalchemy2", "from sqlalchemy"))
+    )
+    local_imports = sorted(
+        i for i in collected_imports if i.startswith("from app.")
+    )
+
+    header = "\n".join(
+        std_imports + [""] + third_party_imports + [""] + local_imports
+    )
+    rendered_models: list[str] = [header, "\n"]
+
+    for tbl, lines, fk_rels in model_blocks:
+        rev_rels = reverse_rels.get(tbl, [])
+        if fk_rels or rev_rels:
+            lines.append("")
+            lines.append("    # Relationships")
+            lines.extend(fk_rels)
+            lines.extend(rev_rels)
+        rendered_models.append("\n".join(lines))
+
+    final_code = "\n\n\n".join(rendered_models) + "\n"
+
+    if output:
+        out_path = Path(output).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(final_code, encoding="utf-8")
+        print(f"✅ Generated {len(model_blocks)} DBBase model(s) -> {out_path}")
+    else:
+        print(final_code)

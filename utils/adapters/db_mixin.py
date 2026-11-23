@@ -200,7 +200,7 @@ class ModelHelpersMixin:
                 app_label = getattr(cls._Meta, "app_label")
             else:
                 app_label = cls.__module__.split(".")[-2]
-                if app_label == "models":
+                if app_label in ("models", "config"):
                     app_label = cls.__module__.split(".")[-3]
 
         return DA_APPS.get(app_label, {}).get("db_key") or None

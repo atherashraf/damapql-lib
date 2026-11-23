@@ -46,24 +46,36 @@ import geopandas as gpd
 from pathlib import Path
 from typing import Optional
 
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
 from app.damapql.dch.models import LayerInfo
 from app.damapql.dch.services.ingestion.raster_ingest_service import RasterIngestService
 from app.damapql.dch.services.ingestion.vector import VectorStorageEngineType, VectorIngestService
 from app.damapql.dch_settings import MINIO_BUCKET_NAME
 from app.damapql.manage.services.minio_backup_services import MinioBackupManager
+from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.deps import get_minio_manager
 from digitalarzengine.io.managers.minio_manager import MinioManager
 from settings import APP_BASE_DIR
 
 
+from dotenv import load_dotenv
+
 def _minio_backup_service():
-    endpoint = os.environ["MINIO_ENDPOINT"]
-    secure = os.getenv("MINIO_SECURE", "false").lower() in ("true", "1", "yes")
+    load_dotenv()
+    endpoint = (
+        os.environ["MINIO_ENDPOINT"]
+        .strip()
+        .removeprefix("http://")
+        .removeprefix("https://")
+    )
+    secure = os.getenv("MINIO_SECURE", "false").strip().lower() in ("true", "1", "yes", "on")
     manager = MinioManager(
         endpoint=endpoint,
-        access_key=os.environ["MINIO_ACCESS_KEY"],
-        secret_key=os.environ["MINIO_SECRET_KEY"],
-        bucket_name=os.getenv("MINIO_BUCKET_NAME") or "backup-utility-placeholder",
+        access_key=os.environ["MINIO_ACCESS_KEY"].strip(),
+        secret_key=os.environ["MINIO_SECRET_KEY"].strip(),
+        bucket_name=(os.getenv("MINIO_BUCKET_NAME") or "backup-utility-placeholder").strip(),
         secure=secure,
         auto_create_bucket=False,
     )
