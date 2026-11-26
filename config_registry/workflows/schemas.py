@@ -5,22 +5,29 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
+class RelatedSubjectTable(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    table_name: str = Field(..., description="Schema-qualified table name, e.g. 'public.plra_task_parcel'")
+    pk_column: str = Field(default="id")
+    foreign_key_column: str = Field(..., description="FK column referencing primary subject_table.pk_column")
+    status_column: Optional[str] = Field(default=None, description="Optional status column on child table")
+    sync_status: bool = Field(default=False, description="Auto-cascade parent status updates to child rows")
+    role: Optional[str] = Field(default="child", description="child | staging | target_lake")
+
+
 class WorkflowStateConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    key: str = Field(..., description="Unique state identifier, e.g. 'DRAFT', 'IN_EDITING'")
-    label: str = Field(..., description="Human-readable UI label")
-    color: str = Field(
-        default="default",
-        validation_alias=AliasChoices("color", "badge_color"),
-        description="MUI chip/badge color token or hex",
-    )
+    key: str
+    label: str
     is_initial: bool = False
     is_terminal: bool = False
-    page_keys: List[str] = Field(
-        default_factory=list,
-        description="Portal page keys where tasks in this state are visible",
-    )
+    color: Optional[str] = "default"
+    page_keys: List[str] = Field(default_factory=list)
+    owner_role: Optional[str] = None
+    co_owner_roles: List[str] = Field(default_factory=list)
+    sequence: Optional[int] = None
 
 
 class WorkflowTransitionConfig(BaseModel):
@@ -43,6 +50,8 @@ class WorkflowTransitionConfig(BaseModel):
     )
     required_department: Optional[str] = None
     requires_superuser: bool = False
+    enforce_district_scope: bool = False
+    enforce_subdivision_scope: bool = False
 
     # UI & Validation Metadata
     ui_variant: Literal["primary", "secondary", "success", "warning", "error"] | str = "primary"
@@ -80,8 +89,9 @@ class WorkflowDefinition(BaseModel):
     description: Optional[str] = None
     version: int = 1
     is_active: bool = True
+    portal_key: Optional[str] = None
 
-    # Subject Table & Column Binding (matches WorkflowDefinitionModel columns)
+    # Primary Subject Table & Column Binding (matches WorkflowDefinitionModel columns)
     subject_table: Optional[str] = None
     pk_column: str = Field(
         default="id",
@@ -92,9 +102,13 @@ class WorkflowDefinition(BaseModel):
         validation_alias=AliasChoices("status_column", "subject_status_column"),
     )
 
+    # Secondary / Child Tables participating in this workflow
+    related_tables: List[RelatedSubjectTable] = Field(default_factory=list)
+
     states: List[WorkflowStateConfig] = Field(default_factory=list)
     transitions: List[WorkflowTransitionConfig] = Field(default_factory=list)
     page_access: List[RolePageAccessConfig] = Field(default_factory=list)
+    metadata: Optional[Dict[str, Any]] = None
 
 
 class WorkflowSummaryItem(BaseModel):
@@ -103,12 +117,14 @@ class WorkflowSummaryItem(BaseModel):
     description: Optional[str] = None
     version: int = 1
     is_active: bool = True
+    portal_key: Optional[str] = None
     subject_table: Optional[str] = None
     status_column: Optional[str] = None
     source: str = "database"
     updated_at: Optional[str] = None
     states_count: int = 0
     transitions_count: int = 0
+
 
 class CatalogOption(BaseModel):
     key: str
@@ -121,6 +137,8 @@ class SubjectTableOption(BaseModel):
     table_name: str
     label: str
     columns: List[str] = Field(default_factory=list)
+    primary_key_column: Optional[str] = "id"
+    status_column: Optional[str] = "status"
 
 
 class WorkflowCatalogResponse(BaseModel):

@@ -1,5 +1,5 @@
 # app/damapql/config_registry/workflows/router.py
-from typing import List, Generator, Optional
+from typing import List, Generator, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,7 @@ from app.damapql.config_registry.workflows.schemas import (
     WorkflowInstanceResponse,
     ExecuteTransitionRequest,
     WorkflowTransitionConfig,
-    WorkflowAuditEntry, CatalogOption,
+    WorkflowAuditEntry,
 )
 
 workflow_config_router = APIRouter(prefix="/workflows", tags=["Workflow Engine"])
@@ -29,6 +29,10 @@ workflow_config_router = APIRouter(prefix="/workflows", tags=["Workflow Engine"]
 def get_session() -> Generator[Session, None, None]:
     with User.managed_session() as session:
         yield session
+
+
+def _val(obj: Any, attr: str) -> Any:
+    return getattr(obj, attr)
 
 
 @workflow_config_router.get(
@@ -66,16 +70,24 @@ def list_workflow_definitions(
         .all()
     )
     for rec in db_records:
-        seen_keys.add(rec.workflow_key)
+        wf_key: str = _val(rec, "workflow_key")
+        seen_keys.add(wf_key)
+        def_json: dict[str, Any] = _val(rec, "definition_json") or {}
+        updated_at = _val(rec, "updated_at")
         items.append(
             WorkflowSummaryItem(
-                workflow_key=rec.workflow_key,
-                title=rec.title,
-                subject_table=rec.subject_table,
-                status_column=rec.status_column,
-                is_active=rec.is_active,
+                workflow_key=wf_key,
+                title=_val(rec, "title"),
+                description=def_json.get("description"),
+                version=def_json.get("version", 1),
+                portal_key=def_json.get("portal_key"),
+                subject_table=_val(rec, "subject_table"),
+                status_column=_val(rec, "status_column"),
+                is_active=_val(rec, "is_active"),
                 source="database",
-                updated_at=rec.updated_at.isoformat() if rec.updated_at else None,
+                updated_at=updated_at.isoformat() if updated_at else None,
+                states_count=len(def_json.get("states", [])),
+                transitions_count=len(def_json.get("transitions", [])),
             )
         )
 
@@ -86,10 +98,15 @@ def list_workflow_definitions(
                 WorkflowSummaryItem(
                     workflow_key=wf.workflow_key,
                     title=wf.title,
+                    description=wf.description,
+                    version=wf.version,
+                    portal_key=wf.portal_key,
                     subject_table=wf.subject_table,
                     status_column=wf.status_column,
                     is_active=wf.is_active,
                     source="registry",
+                    states_count=len(wf.states),
+                    transitions_count=len(wf.transitions),
                 )
             )
     return items
@@ -106,7 +123,10 @@ def save_workflow_definition(
 ):
     """Creates or updates a workflow definition from WorkflowDesigner."""
     if not current_user.is_superuser and not current_user.is_staff:
-        raise HTTPException(status_code=403, detail="Admin privileges required to modify workflow definitions.")
+        raise HTTPException(
+            status_code=403,
+            detail="Admin privileges required to modify workflow definitions.",
+        )
 
     saved = WorkflowEngineService.upsert_definition(
         session=session,
@@ -141,7 +161,10 @@ def delete_workflow_definition(
 ):
     """Deletes a database-persisted workflow definition."""
     if not current_user.is_superuser and not current_user.is_staff:
-        raise HTTPException(status_code=403, detail="Admin privileges required to delete workflow definitions.")
+        raise HTTPException(
+            status_code=403,
+            detail="Admin privileges required to delete workflow definitions.",
+        )
 
     record = (
         session.query(WorkflowDefinitionModel)
@@ -213,17 +236,20 @@ def get_workflow_by_entity(
     if not instance:
         raise HTTPException(status_code=404, detail="Workflow instance not found for entity")
 
+    created_at = _val(instance, "created_at")
+    updated_at = _val(instance, "updated_at")
+
     return WorkflowInstanceResponse(
-        id=instance.id,
-        workflow_key=instance.workflow_key,
-        entity_type=instance.entity_type,
-        entity_id=instance.entity_id,
-        current_state=instance.current_state,
-        dist_id=instance.dist_id,
-        subdiv_id=instance.subdiv_id,
-        created_by_id=instance.created_by_id,
-        created_at=instance.created_at.isoformat(),
-        updated_at=instance.updated_at.isoformat() if instance.updated_at else instance.created_at.isoformat(),
+        id=_val(instance, "id"),
+        workflow_key=_val(instance, "workflow_key"),
+        entity_type=_val(instance, "entity_type"),
+        entity_id=_val(instance, "entity_id"),
+        current_state=_val(instance, "current_state"),
+        dist_id=_val(instance, "dist_id"),
+        subdiv_id=_val(instance, "subdiv_id"),
+        created_by_id=_val(instance, "created_by_id"),
+        created_at=created_at.isoformat() if created_at else None,
+        updated_at=updated_at.isoformat() if updated_at else None,
     )
 
 
@@ -237,8 +263,10 @@ def get_allowed_actions(
     session: Session = Depends(get_session),
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
-    instance = session.query(WorkflowInstance).filter_by(id=instance_id).first()
-    if not instance:
+    instance: Optional[WorkflowInstance] = (
+        session.query(WorkflowInstance).filter_by(id=instance_id).first()
+    )
+    if instance is None:
         raise HTTPException(status_code=404, detail="Workflow instance not found")
     return WorkflowEngineService.get_allowed_transitions(
         instance=instance,
@@ -264,7 +292,7 @@ def execute_transition(
         background_tasks=background_tasks,
     )
     session.commit()
-    return {"success": True, "current_state": instance.current_state}
+    return {"success": True, "current_state": _val(instance, "current_state")}
 
 
 @workflow_config_router.get(
@@ -280,19 +308,24 @@ def get_history(
     if not instance:
         raise HTTPException(status_code=404, detail="Workflow instance not found")
 
-    return [
-        WorkflowAuditEntry(
-            id=log.id,
-            from_state=log.from_state,
-            to_state=log.to_state,
-            action=log.action,
-            performed_by_id=log.performed_by_id,
-            performed_by_username=log.performed_by.username if log.performed_by else "system",
-            comment=log.comment,
-            extra_payload=log.extra_payload,
-            timestamp=log.timestamp.isoformat(),
+    history_rows = _val(instance, "history") or []
+    result: List[WorkflowAuditEntry] = []
+    for log in history_rows:
+        performed_by = _val(log, "performed_by")
+        timestamp = _val(log, "timestamp")
+        result.append(
+            WorkflowAuditEntry(
+                id=_val(log, "id"),
+                from_state=_val(log, "from_state"),
+                to_state=_val(log, "to_state"),
+                action=_val(log, "action"),
+                performed_by_id=_val(log, "performed_by_id"),
+                performed_by_username=(
+                    getattr(performed_by, "username", "system") if performed_by else "system"
+                ),
+                comment=_val(log, "comment"),
+                extra_payload=_val(log, "extra_payload"),
+                timestamp=timestamp.isoformat() if timestamp else "",
+            )
         )
-        for log in instance.history
-    ]
-
-
+    return result

@@ -53,20 +53,37 @@ class WorkflowEngineService:
             new_state: str,
     ) -> None:
         """
-            Synchronizes the bound subject table's status_column with the new workflow state
-            inside the same database transaction.
-            """
+        Synchronizes the primary subject table and any child/related tables configured
+        with `sync_status=True` inside the same database transaction.
+        """
+        # 1. Update Primary Subject Table
+        if cls._validate_subject_identifiers(wf_def):
+            quoted_table = cls._format_table_ident(wf_def.subject_table)
+            stmt = db.text(
+                f'UPDATE {quoted_table} '
+                f'SET "{wf_def.status_column}" = :new_state '
+                f'WHERE "{wf_def.pk_column}" = :entity_id'
+            )
+            session.execute(stmt, {"new_state": new_state, "entity_id": entity_id})
 
-        if not cls._validate_subject_identifiers(wf_def):
-            return
+        # 2. Cascade status update to Related / Child Tables opted into `sync_status`
+        for rel in wf_def.related_tables:
+            if not rel.sync_status or not rel.status_column:
+                continue
+            if not (
+                    _SAFE_TABLE_IDENT.match(rel.table_name)
+                    and _SAFE_IDENT.match(rel.foreign_key_column)
+                    and _SAFE_IDENT.match(rel.status_column)
+            ):
+                continue
 
-        quoted_table = cls._format_table_ident(wf_def.subject_table)
-        stmt = db.text(
-            f'UPDATE {quoted_table} '
-            f'SET "{wf_def.status_column}" = :new_state '
-            f'WHERE "{wf_def.pk_column}" = :entity_id'
-        )
-        session.execute(stmt, {"new_state": new_state, "entity_id": entity_id})
+            quoted_child = cls._format_table_ident(rel.table_name)
+            child_stmt = db.text(
+                f'UPDATE {quoted_child} '
+                f'SET "{rel.status_column}" = :new_state '
+                f'WHERE "{rel.foreign_key_column}" = :entity_id'
+            )
+            session.execute(child_stmt, {"new_state": new_state, "entity_id": entity_id})
 
     @classmethod
     def start_workflow(
