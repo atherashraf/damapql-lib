@@ -56,6 +56,7 @@ from .dch import (
 from .data_management import dumpdata, loaddata, create_stac
 
 from .init_project import init_project_db
+from .workflow import insert_base_workflow
 
 COMMANDS = {
     # manage user / auth
@@ -113,4 +114,7 @@ COMMANDS = {
     "minio_bucket_info": minio_bucket_info,
     "ingest_layer": ingest_layer,
     "download_layer": download_layer,
+
+    # workflow
+    "insert_base_workflow": insert_base_workflow,
 }

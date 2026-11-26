@@ -30,9 +30,14 @@ from .helpers import _to_bool
 def _parse_app_labels(extra_app_labels: Optional[str]) -> list[str]:
     """
     Build ordered, deduplicated list of app labels:
-    always starts with ['auth', 'dch'], followed by any comma-separated `extra_app_labels`.
+    always starts with core DAMapQL apps ('auth', 'config_registry', 'dch'),
+    followed by any comma-separated `extra_app_labels`.
     """
-    ordered = ["auth", "dch"]
+    ordered = [
+        label
+        for label in ("auth", "config_registry", "dch")
+        if label in DA_APPS
+    ]
     if extra_app_labels:
         for raw in str(extra_app_labels).split(","):
             label = raw.strip()

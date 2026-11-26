@@ -1,4 +1,7 @@
-from typing import List, Optional
+# app/damapql/config_registry/workflows/service.py
+import re
+from typing import List, Optional, Dict, Any
+import sqlalchemy as db
 from fastapi import HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
 
@@ -11,16 +14,59 @@ from app.damapql.manage.authenticator_2FA import (
 from app.damapql.auth.manager.email_manager import EmailUtils
 from app.damapql.config_registry.workflows.base import BaseWorkflowRegistry
 from app.damapql.config_registry.workflows.schemas import (
+    WorkflowDefinition,
     WorkflowTransitionConfig,
     ExecuteTransitionRequest,
+    RolePageAccessConfig,
 )
 from app.damapql.config_registry.workflows.models import (
+    WorkflowDefinitionModel,
     WorkflowInstance,
     WorkflowAuditLog,
 )
 
+_SAFE_IDENT = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_SAFE_TABLE_IDENT = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$")
+
 
 class WorkflowEngineService:
+    @classmethod
+    def _format_table_ident(cls, table_name: str) -> str:
+        return ".".join(f'"{part}"' for part in table_name.split("."))
+
+    @classmethod
+    def _validate_subject_identifiers(cls, wf_def: WorkflowDefinition) -> bool:
+        return bool(
+            wf_def.subject_table
+            and wf_def.status_column
+            and _SAFE_TABLE_IDENT.match(wf_def.subject_table)
+            and _SAFE_IDENT.match(wf_def.status_column)
+            and _SAFE_IDENT.match(wf_def.pk_column)
+        )
+
+    @classmethod
+    def _sync_subject_status(
+            cls,
+            session: Session,
+            wf_def: WorkflowDefinition,
+            entity_id: int,
+            new_state: str,
+    ) -> None:
+        """
+            Synchronizes the bound subject table's status_column with the new workflow state
+            inside the same database transaction.
+            """
+
+        if not cls._validate_subject_identifiers(wf_def):
+            return
+
+        quoted_table = cls._format_table_ident(wf_def.subject_table)
+        stmt = db.text(
+            f'UPDATE {quoted_table} '
+            f'SET "{wf_def.status_column}" = :new_state '
+            f'WHERE "{wf_def.pk_column}" = :entity_id'
+        )
+        session.execute(stmt, {"new_state": new_state, "entity_id": entity_id})
 
     @classmethod
     def start_workflow(
@@ -33,9 +79,12 @@ class WorkflowEngineService:
         dist_id: Optional[int] = None,
         subdiv_id: Optional[int] = None,
     ) -> WorkflowInstance:
-        wf_def = BaseWorkflowRegistry.get_workflow(workflow_key)
+        wf_def = BaseWorkflowRegistry.get_workflow(workflow_key, session=session)
         if not wf_def:
             raise HTTPException(status_code=400, detail=f"Workflow '{workflow_key}' is not registered.")
+
+        if not wf_def.states:
+            raise HTTPException(status_code=400, detail=f"Workflow '{workflow_key}' has no configured states.")
 
         initial_state = next((s.key for s in wf_def.states if s.is_initial), wf_def.states[0].key)
 
@@ -50,6 +99,14 @@ class WorkflowEngineService:
         )
         session.add(instance)
         session.flush()
+
+        # Sync initial state back to subject table if configured
+        cls._sync_subject_status(
+            session=session,
+            wf_def=wf_def,
+            entity_id=entity_id,
+            new_state=initial_state,
+        )
 
         log = WorkflowAuditLog(
             instance_id=instance.id,
@@ -79,19 +136,65 @@ class WorkflowEngineService:
         return query.order_by(WorkflowInstance.id.desc()).first()
 
     @classmethod
-    def get_allowed_transitions(
+    def get_user_page_access(
         cls,
-        instance: WorkflowInstance,
+        session: Session,
+        workflow_key: str,
         user: UserInfo,
+    ) -> List[RolePageAccessConfig]:
+        wf_def = BaseWorkflowRegistry.get_workflow(workflow_key, session=session)
+        if not wf_def:
+            raise HTTPException(status_code=404, detail=f"Workflow '{workflow_key}' not found.")
+
+        if user.is_superuser:
+            return wf_def.page_access
+
+        user_roles = {r.strip().lower() for r in (user.roles or [])}
+        return [
+            pa for pa in wf_def.page_access
+            if pa.role.strip().lower() in user_roles
+        ]
+
+    @classmethod
+    def get_visible_states_for_page(
+        cls,
+        session: Session,
+        workflow_key: str,
+        page_key: str,
+        user: UserInfo,
+    ) -> List[str]:
+        """Returns the distinct list of subject status keys visible to `user` on `page_key`."""
+        access_rules = cls.get_user_page_access(session, workflow_key, user)
+        states: List[str] = []
+        for rule in access_rules:
+            if rule.page_key.strip().lower() == page_key.strip().lower():
+                for st in rule.visible_states:
+                    if st not in states:
+                        states.append(st)
+        return states
+
+    @classmethod
+    def get_allowed_transitions(
+            cls,
+            instance: WorkflowInstance,
+            user: UserInfo,
+            session: Optional[Session] = None,
+            page_key: Optional[str] = None,
     ) -> List[WorkflowTransitionConfig]:
-        wf_def = BaseWorkflowRegistry.get_workflow(instance.workflow_key)
+        wf_def = BaseWorkflowRegistry.get_workflow(instance.workflow_key, session=session)
         if not wf_def:
             return []
 
-        allowed = []
+        allowed: List[WorkflowTransitionConfig] = []
         for t in wf_def.transitions:
             if t.from_state != instance.current_state:
                 continue
+
+            # <-- Replace the old `if page_key and t.page_key ...` block with this:
+            if page_key and t.allowed_pages:
+                allowed_pages_norm = [p.strip().lower() for p in t.allowed_pages]
+                if page_key.strip().lower() not in allowed_pages_norm:
+                    continue
 
             if user.is_superuser:
                 allowed.append(t)
@@ -100,9 +203,9 @@ class WorkflowEngineService:
             if t.requires_superuser and not user.is_superuser:
                 continue
 
-            if t.required_roles:
+            if t.allowed_roles:
                 user_roles = [r.strip().lower() for r in (user.roles or [])]
-                if not any(req.strip().lower() in user_roles for req in t.required_roles):
+                if not any(req.strip().lower() in user_roles for req in t.allowed_roles):
                     continue
 
             if t.required_department:
@@ -133,13 +236,14 @@ class WorkflowEngineService:
         if not instance:
             raise HTTPException(status_code=404, detail="Workflow instance not found.")
 
-        allowed = cls.get_allowed_transitions(instance, user)
+        wf_def = BaseWorkflowRegistry.get_workflow(instance.workflow_key, session=session)
+        allowed = cls.get_allowed_transitions(instance, user, session=session)
         transition = next((t for t in allowed if t.action == req.action), None)
 
         if not transition:
             raise HTTPException(
                 status_code=403,
-                detail=f"Action '{req.action}' not permitted from '{instance.current_state}' for user '{user.username}'."
+                detail=f"Action '{req.action}' not permitted from '{instance.current_state}' for user '{user.username}'.",
             )
 
         if transition.requires_comment and not req.comment:
@@ -147,7 +251,10 @@ class WorkflowEngineService:
 
         if transition.requires_2fa:
             if not req.otp or not req.otp_application_code or not req.otp_team_code:
-                raise HTTPException(status_code=400, detail="2FA credentials (OTP, application_code, team_code) required.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="2FA credentials (OTP, application_code, team_code) required.",
+                )
             cls._verify_transition_otp(
                 session=session,
                 app_code=req.otp_application_code,
@@ -158,6 +265,15 @@ class WorkflowEngineService:
 
         old_state = instance.current_state
         instance.current_state = transition.to_state
+
+        # Auto-sync bound subject table status column inside the same transaction
+        if wf_def:
+            cls._sync_subject_status(
+                session=session,
+                wf_def=wf_def,
+                entity_id=instance.entity_id,
+                new_state=transition.to_state,
+            )
 
         log = WorkflowAuditLog(
             instance_id=instance.id,
@@ -199,6 +315,41 @@ class WorkflowEngineService:
             )
 
         return instance
+
+    @classmethod
+    def upsert_definition(
+        cls,
+        session: Session,
+        payload: WorkflowDefinition,
+        user: UserInfo,
+    ) -> WorkflowDefinition:
+        record = (
+            session.query(WorkflowDefinitionModel)
+            .filter_by(workflow_key=payload.workflow_key)
+            .first()
+        )
+        if record:
+            record.title = payload.title
+            record.subject_table = payload.subject_table
+            record.pk_column = payload.pk_column
+            record.status_column = payload.status_column
+            record.is_active = payload.is_active
+            record.definition_json = payload.model_dump()
+        else:
+            record = WorkflowDefinitionModel(
+                workflow_key=payload.workflow_key,
+                title=payload.title,
+                subject_table=payload.subject_table,
+                pk_column=payload.pk_column,
+                status_column=payload.status_column,
+                is_active=payload.is_active,
+                definition_json=payload.model_dump(),
+                created_by_id=user.id,
+            )
+            session.add(record)
+
+        session.flush()
+        return payload
 
     @classmethod
     def _verify_transition_otp(

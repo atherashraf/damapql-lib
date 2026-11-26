@@ -185,12 +185,8 @@ def get_model_app_info(model_cls):
 
     for app_label, app_config in DA_APPS.items():
         app_path = app_config["path"]
-        valid_prefixes = (f"{app_path}.models", f"{app_path}.config")
 
-        if not any(
-            model_module == prefix or model_module.startswith(f"{prefix}.")
-            for prefix in valid_prefixes
-        ):
+        if not _matches_app_module(model_module, app_path):
             continue
 
         configured_base = app_config.get("base")
@@ -204,9 +200,24 @@ def get_model_app_info(model_cls):
 
         return app_label, app_config, BaseCls
 
-    raise ValueError(f"Could not resolve DA_APPS configuration for model "
-                     f"'{model_cls.__module__}.{model_cls.__name__}'.")
+    raise ValueError(
+        f"Could not resolve DA_APPS configuration for model "
+        f"'{model_cls.__module__}.{model_cls.__name__}'."
+    )
 
+
+def _matches_app_module(module_name: str, app_path: str) -> bool:
+    valid_prefixes = (f"{app_path}.models", f"{app_path}.config")
+    if any(
+        module_name == prefix or module_name.startswith(f"{prefix}.")
+        for prefix in valid_prefixes
+    ):
+        return True
+    # Also support nested sub-package models like `<app_path>.workflows.models`
+    return (
+        module_name.startswith(f"{app_path}.")
+        and (module_name.endswith(".models") or ".models." in module_name)
+    )
 
 def sync_schema(*, app_label: str | None = None, model_name: str | None = None, table_name: str | None = None,
         rename_map: dict | None = None, ):
@@ -275,19 +286,31 @@ def sync_schema(*, app_label: str | None = None, model_name: str | None = None, 
             raise ValueError(f"App label '{selected_app_label}' not found.")
 
         app_path = ap["path"]
-        valid_prefixes = (f"{app_path}.models", f"{app_path}.config")
+        # valid_prefixes = (f"{app_path}.models", f"{app_path}.config")
+        #
+        # for prefix in valid_prefixes:
+        #     try:
+        #         mod = importlib.import_module(prefix)
+        #         if hasattr(mod, "__path__"):
+        #             for _, submod_name, _ in pkgutil.walk_packages(
+        #                     mod.__path__, prefix=f"{prefix}."
+        #             ):
+        #                 importlib.import_module(submod_name)
+        #     except ModuleNotFoundError as e:
+        #         if e.name != prefix:
+        #             raise
 
-        for prefix in valid_prefixes:
-            try:
-                mod = importlib.import_module(prefix)
-                if hasattr(mod, "__path__"):
-                    for _, submod_name, _ in pkgutil.walk_packages(
-                            mod.__path__, prefix=f"{prefix}."
-                    ):
+        try:
+            root_mod = importlib.import_module(app_path)
+            if hasattr(root_mod, "__path__"):
+                for _, submod_name, _ in pkgutil.walk_packages(
+                        root_mod.__path__, prefix=f"{app_path}."
+                ):
+                    if submod_name.endswith(".models") or ".models." in submod_name or submod_name.endswith(".config"):
                         importlib.import_module(submod_name)
-            except ModuleNotFoundError as e:
-                if e.name != prefix:
-                    raise
+        except ModuleNotFoundError as e:
+            if e.name != app_path:
+                raise
 
         configured_base = ap.get("base")
 
@@ -302,11 +325,7 @@ def sync_schema(*, app_label: str | None = None, model_name: str | None = None, 
             cls.__tablename__
             for cls in ModelUtils.get_all_subclasses(BaseCls)
             if hasattr(cls, "__tablename__")
-               and any(
-                cls.__module__ == prefix
-                or cls.__module__.startswith(f"{prefix}.")
-                for prefix in valid_prefixes
-            )
+               and _matches_app_module(cls.__module__, app_path)
         }
 
         selected_tables = [

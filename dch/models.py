@@ -623,7 +623,8 @@ class LayerInfo(DBBase):
     uuid = Column(db.VARCHAR(40), nullable=False, unique=True)
     app_label = Column(db.VARCHAR(100), nullable=False, default="dch")
     title = Column(db.String, nullable=False)
-    layer_name = Column(db.VARCHAR(255), nullable=False, unique=True)
+    # layer_name = Column(db.VARCHAR(255), nullable=False, unique=True)
+    layer_name = Column(db.String(255), nullable=False, index=True)
 
     srid = Column(db.INTEGER, nullable=True)
     proj4 = Column(db.TEXT, nullable=True)

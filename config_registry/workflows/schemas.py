@@ -1,59 +1,132 @@
 # app/damapql/config_registry/workflows/schemas.py
 from __future__ import annotations
-from typing import List, Optional, Any, Dict
-from pydantic import BaseModel, Field
 
-
-class WorkflowTransitionConfig(BaseModel):
-    action: str = Field(..., description="Unique machine action, e.g. 'SUBMIT', 'REJECT', 'APPROVE'")
-    label: str = Field(..., description="UI display title, e.g. 'Submit Application'")
-    from_state: str = Field(..., description="Required source state")
-    to_state: str = Field(..., description="Resulting target state")
-
-    # Auth & RBAC Guards
-    required_roles: List[str] = Field(default_factory=list, description="Roles permitted to execute action")
-    required_department: Optional[str] = Field(default=None, description="Department required (case-insensitive)")
-    requires_superuser: bool = False
-
-    # Spatial Boundary Guards
-    enforce_district_scope: bool = False
-    enforce_subdivision_scope: bool = False
-
-    # Two-Factor Authentication Guard
-    requires_2fa: bool = False
-    two_factor_permission: Optional[str] = Field(default=None, description="Permission verified via TOTP")
-
-    # Constraints, Notifications & Domain Hooks
-    requires_comment: bool = False
-    notification_email_template: Optional[str] = None
-    post_transition_hook: Optional[str] = Field(
-        default=None,
-        description="Optional hook key dispatched to host app after transition commits",
-    )
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class WorkflowStateConfig(BaseModel):
-    key: str = Field(..., description="Unique state identifier, e.g. 'DRAFT', 'UNDER_REVIEW'")
-    label: str = Field(..., description="Display title, e.g. 'Under Review'")
+    model_config = ConfigDict(extra="allow")
+
+    key: str = Field(..., description="Unique state identifier, e.g. 'DRAFT', 'IN_EDITING'")
+    label: str = Field(..., description="Human-readable UI label")
+    color: str = Field(
+        default="default",
+        validation_alias=AliasChoices("color", "badge_color"),
+        description="MUI chip/badge color token or hex",
+    )
     is_initial: bool = False
     is_terminal: bool = False
-    badge_color: str = "#757575"
+    page_keys: List[str] = Field(
+        default_factory=list,
+        description="Portal page keys where tasks in this state are visible",
+    )
+
+
+class WorkflowTransitionConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    action: str = Field(..., description="Unique machine action key, e.g. 'SUBMIT_TO_CM'")
+    label: str = Field(..., description="UI action button label")
+    from_state: str = Field(..., description="Required source state key")
+    to_state: str = Field(..., description="Target state key after execution")
+
+    # Role & Page Guards
+    allowed_roles: List[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("allowed_roles", "required_roles"),
+        description="Roles authorized to execute this transition",
+    )
+    allowed_pages: List[str] = Field(
+        default_factory=list,
+        description="Portal pages where this transition button is shown",
+    )
+    required_department: Optional[str] = None
+    requires_superuser: bool = False
+
+    # UI & Validation Metadata
+    ui_variant: Literal["primary", "secondary", "success", "warning", "error"] | str = "primary"
+    requires_comment: bool = False
+
+    # 2FA & Post-Transition Hooks
+    requires_2fa: bool = False
+    two_factor_permission: Optional[str] = None
+    post_transition_hook: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices("post_transition_hook", "hook_name"),
+    )
+    notification_email_template: Optional[str] = None
+
+
+class RolePageAccessConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    role: str
+    page_key: str
+    page_label: str
+    can_create: bool = False
+    visible_states: List[str] = Field(default_factory=list)
 
 
 class WorkflowDefinition(BaseModel):
-    workflow_key: str = Field(..., description="Unique workflow identifier, e.g. 'geocad_green_parcel'")
-    title: str = Field(..., description="Display title")
-    states: List[WorkflowStateConfig]
-    transitions: List[WorkflowTransitionConfig]
+    model_config = ConfigDict(extra="allow")
+
+    workflow_key: str = Field(..., description="Unique workflow identifier, e.g. 'green_parcel_workflow'")
+    title: str = Field(
+        ...,
+        validation_alias=AliasChoices("title", "name"),
+        description="Human-readable workflow title",
+    )
+    description: Optional[str] = None
+    version: int = 1
+    is_active: bool = True
+
+    # Subject Table & Column Binding (matches WorkflowDefinitionModel columns)
+    subject_table: Optional[str] = None
+    pk_column: str = Field(
+        default="id",
+        validation_alias=AliasChoices("pk_column", "subject_pk_column"),
+    )
+    status_column: Optional[str] = Field(
+        default="status",
+        validation_alias=AliasChoices("status_column", "subject_status_column"),
+    )
+
+    states: List[WorkflowStateConfig] = Field(default_factory=list)
+    transitions: List[WorkflowTransitionConfig] = Field(default_factory=list)
+    page_access: List[RolePageAccessConfig] = Field(default_factory=list)
 
 
-class ExecuteTransitionRequest(BaseModel):
-    action: str
-    comment: Optional[str] = None
-    extra_payload: Dict[str, Any] = Field(default_factory=dict)
-    otp: Optional[str] = Field(default=None, description="6-digit TOTP string if 2FA-gated")
-    otp_application_code: Optional[str] = None
-    otp_team_code: Optional[str] = None
+class WorkflowSummaryItem(BaseModel):
+    workflow_key: str
+    title: str
+    description: Optional[str] = None
+    version: int = 1
+    is_active: bool = True
+    subject_table: Optional[str] = None
+    status_column: Optional[str] = None
+    source: str = "database"
+    updated_at: Optional[str] = None
+    states_count: int = 0
+    transitions_count: int = 0
+
+class CatalogOption(BaseModel):
+    key: str
+    label: str
+    description: Optional[str] = None
+    meta: Dict[str, Any] = Field(default_factory=dict)
+
+
+class SubjectTableOption(BaseModel):
+    table_name: str
+    label: str
+    columns: List[str] = Field(default_factory=list)
+
+
+class WorkflowCatalogResponse(BaseModel):
+    roles: List[CatalogOption] = Field(default_factory=list)
+    pages: List[CatalogOption] = Field(default_factory=list)
+    subjects: List[SubjectTableOption] = Field(default_factory=list)
 
 
 class WorkflowInstanceResponse(BaseModel):
@@ -65,8 +138,18 @@ class WorkflowInstanceResponse(BaseModel):
     dist_id: Optional[int] = None
     subdiv_id: Optional[int] = None
     created_by_id: int
-    created_at: str
-    updated_at: str
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class ExecuteTransitionRequest(BaseModel):
+    action: str
+    comment: Optional[str] = None
+    page_key: Optional[str] = None
+    extra_payload: Dict[str, Any] = Field(default_factory=dict)
+    otp: Optional[str] = None
+    otp_application_code: Optional[str] = None
+    otp_team_code: Optional[str] = None
 
 
 class WorkflowAuditEntry(BaseModel):

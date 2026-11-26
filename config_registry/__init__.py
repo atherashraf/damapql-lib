@@ -21,16 +21,22 @@ from app.damapql.config_registry.workflows.base import (
     NullWorkflowRegistry,
 )
 from app.damapql.config_registry.workflows.models import (
+    WorkflowDefinitionModel,
     WorkflowAuditLog,
     WorkflowInstance,
 )
 from app.damapql.config_registry.workflows.router import workflow_config_router
 from app.damapql.config_registry.workflows.schemas import (
+    CatalogOption,
     ExecuteTransitionRequest,
+    RolePageAccessConfig,
+    SubjectTableOption,
     WorkflowAuditEntry,
+    WorkflowCatalogResponse,
     WorkflowDefinition,
     WorkflowInstanceResponse,
     WorkflowStateConfig,
+    WorkflowSummaryItem,
     WorkflowTransitionConfig,
 )
 from app.damapql.config_registry.workflows.service import WorkflowEngineService
@@ -38,7 +44,7 @@ from app.damapql.config_registry.workflows.service import WorkflowEngineService
 # Unified Config Router mounted in host app_extension.py under /api
 config_registry_router = APIRouter(prefix="/config")
 config_registry_router.include_router(boundary_config_router)
-config_registry_router.include_router(workflow_config_router)  # ⬅️ Added
+config_registry_router.include_router(workflow_config_router)
 
 __all__ = [
     # Boundaries
@@ -55,12 +61,18 @@ __all__ = [
     # Workflows
     "BaseWorkflowRegistry",
     "NullWorkflowRegistry",
+    "WorkflowDefinitionModel",
     "WorkflowInstance",
     "WorkflowAuditLog",
     "WorkflowEngineService",
     "WorkflowDefinition",
+    "WorkflowSummaryItem",
     "WorkflowStateConfig",
     "WorkflowTransitionConfig",
+    "RolePageAccessConfig",
+    "CatalogOption",
+    "SubjectTableOption",
+    "WorkflowCatalogResponse",
     "WorkflowInstanceResponse",
     "ExecuteTransitionRequest",
     "WorkflowAuditEntry",
