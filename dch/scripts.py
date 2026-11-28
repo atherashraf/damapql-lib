@@ -1,7 +1,8 @@
 import sys
 
 from app.damapql.dch.models import LayerAccessibility, DBConnection
-from app.damapql.settings import DCH_DATABASES
+from app.damapql.dch_settings import DCH_DATABASES
+
 from app.damapql.utils.crypto import CryptoUtils
 
 

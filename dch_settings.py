@@ -44,6 +44,14 @@ DCH_DATABASES = {
         "port": os.environ.get("DB_PORT"),
         "user": os.environ.get("DB_USER"),
         "password": os.environ.get("DB_PASSWORD")
+    },
+    "pulse": {
+        "engine": "postgresql",
+        "host": os.environ.get("DB_HOST"),
+        "name": "pulse",
+        "port": os.environ.get("DB_PORT"),
+        "user": os.environ.get("DB_USER"),
+        "password": os.environ.get("DB_PASSWORD")
     }
 }
 
