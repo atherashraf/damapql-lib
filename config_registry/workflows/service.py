@@ -254,14 +254,44 @@ class WorkflowEngineService:
             raise HTTPException(status_code=404, detail="Workflow instance not found.")
 
         wf_def = BaseWorkflowRegistry.get_workflow(instance.workflow_key, session=session)
-        allowed = cls.get_allowed_transitions(instance, user, session=session)
-        transition = next((t for t in allowed if t.action == req.action), None)
+        allowed = cls.get_allowed_transitions(
+            instance,
+            user,
+            session=session,
+            page_key=req.page_key,
+        )
+
+        transition = next(
+            (t for t in allowed if t.action == req.action),
+            None,
+        )
 
         if not transition:
             raise HTTPException(
                 status_code=403,
-                detail=f"Action '{req.action}' not permitted from '{instance.current_state}' for user '{user.username}'.",
+                detail="Transition is not permitted.",
             )
+
+        # Enforce page context during transition execution.
+        if transition.allowed_pages:
+            page_key = (req.page_key or "").strip().lower()
+
+            if not page_key:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Page context is required for this transition.",
+                )
+
+            allowed_pages = {
+                page.strip().lower()
+                for page in transition.allowed_pages
+            }
+
+            if page_key not in allowed_pages:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Transition is not permitted from this page.",
+                )
 
         if transition.requires_comment and not req.comment:
             raise HTTPException(status_code=400, detail="A comment is required for this action.")
@@ -279,6 +309,8 @@ class WorkflowEngineService:
                 otp=req.otp,
                 required_permission=transition.two_factor_permission,
             )
+
+
 
         old_state = instance.current_state
         instance.current_state = transition.to_state
