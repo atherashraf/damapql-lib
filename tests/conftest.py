@@ -1,5 +1,6 @@
 from dotenv import load_dotenv
 
+from app.damapql.config_registry import BaseUserAOI, NullUserAOI
 
 # Environment variables must be loaded before
 # importing any application modules.
@@ -9,10 +10,6 @@ load_dotenv()
 import pytest
 from fastapi.testclient import TestClient
 
-from app.damapql.auth.user_aoi import (
-    BaseUserAOI,
-    NullUserAOI,
-)
 from main import app
 
 
