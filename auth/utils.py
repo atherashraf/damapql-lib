@@ -98,12 +98,22 @@ class AuthUtils:
             # return UserAOIService.attach(user)
             return user
 
-        except (ExpiredSignatureError, InvalidTokenError):
-            da_logger.error("Could not validate credentials")
+
+        except ExpiredSignatureError as exc:
+            da_logger.warning("JWT access token has expired.")
             raise HTTPException(
                 status_code=401,
-                detail="Could not validate credentials",
-            )
+                detail="Access token has expired.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+
+        except InvalidTokenError as exc:
+            da_logger.warning(f"JWT validation failed: {type(exc).__name__}")
+            raise HTTPException(
+                status_code=401,
+                detail="Could not validate credentials.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
 
     @classmethod
     def get_current_superuser(cls, user: Annotated[UserInfo, Depends(get_current_user)]) -> UserInfo:
