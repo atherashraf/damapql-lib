@@ -9,7 +9,7 @@ from app.damapql.cache.mvt_cache import mvt_cache
 from app.damapql.dch.models import LayerInfo
 from app.damapql.dch.services.layer_accessibility import VectorAccessService
 from app.damapql.dch.services.layer_tiling import RasterTileService, VectorTileService
-from app.damapql.utils.adapters.deps import get_minio_manager
+from app.damapql.utils.adapters.deps import get_minio_manager, get_optional_minio_manager
 from digitalarzengine.io.managers.minio_manager import MinioManager
 from digitalarzengine.utils.singletons import da_logger
 
@@ -96,7 +96,7 @@ def get_layer_mvt(
     resolution: float = 0,
     cols: list[str] | None = Query(None),
     user=Depends(AuthUtils.get_optional_user),
-    minio_manager: MinioManager = Depends(get_minio_manager),
+    minio_manager: MinioManager | None = Depends(get_optional_minio_manager),
 ):
     mvt_bytes = VectorTileService.render_tile(
         uuid=uuid,

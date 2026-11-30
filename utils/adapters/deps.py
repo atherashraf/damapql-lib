@@ -48,6 +48,7 @@ from digitalarzengine.utils.singletons import da_logger
 from app.damapql.settings import (
     DCH_APPS,
     DCH_DB_KEY,
+    IS_DOCKER,
     IS_LOCAL,
     MINIO_ACCESS_KEY,
     MINIO_ENDPOINT,
@@ -114,14 +115,26 @@ def get_minio_manager_instance() -> MinioManager:
     """
     global _minio_instance
     if _minio_instance is None:
+        # PostGIS MVT still Depends(this); keep a safe default so missing env
+        # does not 500 every tile request when MinIO is unused for the layer.
+        bucket = (MINIO_BUCKET_NAME or "").strip() or "wasa"
         _minio_instance = MinioManager(
             endpoint=MINIO_ENDPOINT,
             access_key=MINIO_ACCESS_KEY,
             secret_key=MINIO_SECRET_KEY,
             secure=MINIO_SECURE,
-            bucket_name=MINIO_BUCKET_NAME,
+            bucket_name=bucket,
         )
     return _minio_instance
+
+
+def get_optional_minio_manager() -> MinioManager | None:
+    """Same as get_minio_manager, but returns None if MinIO cannot be constructed."""
+    try:
+        return get_minio_manager_instance()
+    except Exception as exc:
+        da_logger.warning("MinIO unavailable: %s", exc)
+        return None
 
 
 def get_minio_manager() -> MinioManager:
@@ -298,6 +311,10 @@ class ExternalEngineRegistry:
                 if os.environ.get("DATA_HOST") == conn["host"] and IS_LOCAL
                 else conn["host"]
             )
+            # Layer accessibility DBConnection rows often store host=localhost.
+            # Inside Docker that must reach the host Postgres, not the container.
+            if IS_DOCKER and host in ("localhost", "127.0.0.1", "0.0.0.0"):
+                host = "host.docker.internal"
 
             return (
                 f"postgresql://{conn['user']}:{password}"
