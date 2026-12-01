@@ -318,13 +318,8 @@ async def download_da_style(uuid: str):
 async def update_layer_zoom(uuid: str, request: Request,
         current_user: UserInfo = Depends(AuthUtils.get_current_user), ):
     """
-    Update layer visibility zoom constraints.
-
-    MVT cache is not invalidated because zoom_range controls
-    tile availability, not tile content.
-
-    The MVT endpoint must enforce zoom_range before performing
-    the Redis cache lookup.
+    Store the layer zoom range. Vector tiles are still drawn at the
+    account extent, so this value does not blank a tile.
     """
 
     require_style_manager(current_user)

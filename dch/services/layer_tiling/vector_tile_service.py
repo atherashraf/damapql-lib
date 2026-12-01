@@ -28,7 +28,7 @@ class VectorTileService:
       - Registered SQLAlchemy ORM models (model_name)
       - Direct PostGIS tables (table_name + db_key)
 
-    Handles zoom filtering, resolution scaling, MVTCache variants, and distributed locks.
+    Handles resolution scaling, MVTCache variants, and distributed locks.
     """
 
     @classmethod
@@ -50,7 +50,7 @@ class VectorTileService:
     ) -> Optional[bytes]:
         """
         Returns:
-          - bytes: MVT protobuf payload (may be b"" for empty/out-of-zoom tiles)
+          - bytes: MVT protobuf payload (may be b"" when the tile contains no features)
           - None: LayerInfo exists without accessibility configuration (HTTP 204)
         """
         identifier = uuid
