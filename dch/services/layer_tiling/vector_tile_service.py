@@ -63,7 +63,6 @@ class VectorTileService:
         pk_sql_fragment = '"id" as pk'
         allowed_cols: set[str] = set()
         layer_name = identifier
-        zoom_range = [0, 30]
         feature_count: Optional[int] = None
         srid: Optional[int] = None
 
@@ -77,7 +76,6 @@ class VectorTileService:
                 return None
 
             vector_target = VectorAccessService.resolve(info, minio_manager=minio_manager)
-            zoom_range = vector_target.zoom_range
             feature_count = vector_target.feature_count
             if feature_count == 0:
                 return b""
@@ -135,24 +133,12 @@ class VectorTileService:
             except KeyError:
                 raise HTTPException(status_code=400, detail="Invalid DB connection engine")
 
-        # -------------------------------------------------------------
-        # 4. VALIDATE TARGET & ZOOM RANGE
-        # -------------------------------------------------------------
         is_file_vector = bool(
             vector_target and vector_target.source_format != VectorSourceFormat.POSTGIS
         )
         if not is_file_vector and (not external_engine or not target_table or not target_geom):
             raise HTTPException(status_code=404, detail="Unable to resolve layer database target")
 
-        if zoom_range and len(zoom_range) == 2:
-            min_zoom, max_zoom = zoom_range
-            if z < min_zoom or z > max_zoom:
-                return b""
-
-        # -------------------------------------------------------------
-        # 5. COLUMNS FILTER, RESOLUTION & CACHE LOOKUP
-        # -------------------------------------------------------------
-        # requested_cols = sorted(allowed_cols.intersection(cols)) if cols else sorted(allowed_cols)
         requested_cols = (
             sorted(allowed_cols.intersection(cols))
             if cols is not None
