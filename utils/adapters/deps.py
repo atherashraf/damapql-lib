@@ -48,7 +48,6 @@ from digitalarzengine.utils.singletons import da_logger
 from app.damapql.settings import (
     DCH_APPS,
     DCH_DB_KEY,
-    IS_DOCKER,
     IS_LOCAL,
     MINIO_ACCESS_KEY,
     MINIO_ENDPOINT,
@@ -311,10 +310,6 @@ class ExternalEngineRegistry:
                 if os.environ.get("DATA_HOST") == conn["host"] and IS_LOCAL
                 else conn["host"]
             )
-            # Layer accessibility DBConnection rows often store host=localhost.
-            # Inside Docker that must reach the host Postgres, not the container.
-            if IS_DOCKER and host in ("localhost", "127.0.0.1", "0.0.0.0"):
-                host = "host.docker.internal"
 
             return (
                 f"postgresql://{conn['user']}:{password}"
