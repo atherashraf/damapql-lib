@@ -52,3 +52,29 @@ def get_boundary_options(
         current_user=current_user,
     )
     return {"payload": options}
+
+@boundary_config_router.get("/locate/", summary="Locate Boundaries Containing a Point")
+def locate_boundaries_by_point(
+    x: float = Query(..., description="X coordinate (or longitude for EPSG:4326)"),
+    y: float = Query(..., description="Y coordinate (or latitude for EPSG:4326)"),
+    srid: int = Query(default=4326, description="Input coordinate SRID, e.g. 4326, 3857, 32643"),
+    mode: Optional[str] = Query(default=None, description="Boundary mode key"),
+    mode_key: Optional[str] = Query(default=None, description="Boundary mode key alias"),
+    current_user: Optional[UserInfo] = Depends(
+        getattr(AuthUtils, "get_optional_current_user", AuthUtils.get_current_user)
+    ),
+):
+    resolved_mode = mode or mode_key
+    if not resolved_mode:
+        raise HTTPException(
+            status_code=422,
+            detail="Either 'mode' or 'mode_key' query parameter is required.",
+        )
+    located = BoundaryHierarchyService.locate_by_point(
+        mode_key=resolved_mode,
+        x=x,
+        y=y,
+        srid=srid,
+        current_user=current_user,
+    )
+    return {"payload": located}

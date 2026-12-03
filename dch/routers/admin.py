@@ -843,7 +843,7 @@ async def save_layer_info(
         # Clear vector tile cache if visual or spatial parameters changed
         if any(k in row_data for k in {"zoom_range", "layer_styling", "extent", "extent_3857"}):
             try:
-                mvt_cache.clear_layer_cache(obj.uuid)
+                mvt_cache.clear_cache(obj.uuid)
             except Exception as cache_err:
                 da_logger.warning(f"Failed to clear tile cache for {obj.uuid}: {cache_err}")
 
@@ -1378,7 +1378,7 @@ async def update_layer_attribute(uuid: str, payload: dict = Body(...),
             # Clear Cache logic remains the same
             cleared_tiles = 0
             try:
-                cleared_tiles = mvt_cache.clear_layer_cache(uuid)
+                cleared_tiles = mvt_cache.clear_cache(uuid)
             except Exception:
                 pass
 
