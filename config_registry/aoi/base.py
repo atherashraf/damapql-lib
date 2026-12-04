@@ -1,14 +1,40 @@
+# app/damapql/config_registry/aoi/base.py
 from __future__ import annotations
+
 from typing import Any, ClassVar, Optional
+
+from geoalchemy2 import Geometry
+from sqlalchemy import Column, Integer, String
+from sqlalchemy.orm import declared_attr
+
 from app.damapql.auth.dtypes import UserInfo
+from app.damapql.utils.adapters.db import DBBase
 
 
-class BaseUserAOI:
+class BaseUserAOI(DBBase):
     """
-    Application-independent contract for User Area of Interest (AOI).
-    Concrete implementations are registered during application startup.
+    Abstract SQLAlchemy base & IoC contract for User Area of Interest (AOI).
+    Defaults to table 'auth_user_aoi' on db_key='default' unless overridden.
     """
+
+    __abstract__ = True
+
+    class _Meta:
+        db_key = "default"
+
     _implementation: ClassVar[type["BaseUserAOI"] | None] = None
+
+    @declared_attr.directive
+    @classmethod
+    def __tablename__(cls) -> str:
+        return "auth_user_aoi"
+
+    # Common columns inherited by all concrete UserAOI tables
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, unique=True, index=True)
+    username = Column(String(150), nullable=True, index=True)
+    aoi_level = Column(String(50), nullable=False, default="unrestricted")
+    geom = Column(Geometry(geometry_type="MULTIPOLYGON", srid=3857), nullable=True)
 
     @classmethod
     def register_implementation(cls, implementation: type["BaseUserAOI"]) -> None:
@@ -22,7 +48,6 @@ class BaseUserAOI:
 
     @classmethod
     def should_sync_from_payload(cls, payload: Any) -> bool:
-        """Return True when the incoming user payload includes application AOI keys."""
         return False
 
     @classmethod
@@ -33,40 +58,42 @@ class BaseUserAOI:
         username: str,
         payload: Any,
     ) -> None:
-        """Persist or update AOI assignments from user admin forms."""
         raise NotImplementedError
 
     @classmethod
     def attach_user_aoi(cls, user_obj: UserInfo) -> UserInfo:
-        """Inject effective AOI properties onto the UserInfo token/session."""
         return user_obj
 
     @classmethod
     def get_user_aoi_geojson(cls, current_user: UserInfo) -> Any:
-        """Return user AOI boundary geometry as GeoJSON (Feature or FeatureCollection)."""
         raise NotImplementedError
 
     @classmethod
     def get_user_aoi_wkt(cls, current_user: UserInfo) -> Optional[str]:
-        """Return user AOI geometry directly as WKT in EPSG:3857."""
         raise NotImplementedError
 
     @classmethod
     def get_user_aoi_level(cls, user_obj: UserInfo) -> str:
-        """Return identifier string representing the user's level tier."""
-        return "province"
+        return "unrestricted"
 
     @classmethod
     def delete_user_aoi(cls, user_id: int) -> None:
-        """Clean up AOI records when an auth account is deleted."""
         return None
 
 
 class NullUserAOI(BaseUserAOI):
     """Fallback when no AOI implementation is registered (unrestricted access)."""
 
+    __abstract__ = True
+
     @classmethod
-    def upsert_from_payload(cls, *, user_id: int, username: str, payload: Any) -> None:
+    def upsert_from_payload(
+        cls,
+        *,
+        user_id: int,
+        username: str,
+        payload: Any,
+    ) -> None:
         return None
 
     @classmethod
@@ -74,9 +101,9 @@ class NullUserAOI(BaseUserAOI):
         return None
 
     @classmethod
-    def get_user_aoi_wkt(cls, current_user: UserInfo) -> None:
+    def get_user_aoi_wkt(cls, current_user: UserInfo) -> Optional[str]:
         return None
 
     @classmethod
     def get_user_aoi_level(cls, user_obj: UserInfo) -> str:
-        return "province"
+        return "unrestricted"

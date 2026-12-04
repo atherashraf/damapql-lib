@@ -32,7 +32,7 @@ from app.damapql.dch_settings import ACCESS_TOKEN_EXPIRE_MINUTES
 from app.damapql.utils.adapters.deps import get_sync_session
 from app.damapql.utils.crypto import CryptoUtils
 
-from .dtypes import UserCreate, UserInfo, UserUpdate
+from .dtypes import UserCreate, UserInfo, UserUpdate, UsersByRoleResponse, UserRoleItem, UserAOIResponse
 from .manager.email_manager import EmailUtils
 from .manager.role_manager import UserRoleManager
 from .models import Department, Organization, Profile, Role, User
@@ -1078,7 +1078,7 @@ def get_users_grid(
                 "is_verified": u.is_verified,
             }
             if has_aoi:
-                row["aoi_level"] = getattr(info, "aoi_level", "province")
+                row["aoi_level"] = getattr(info, "aoi_level", None) or "unrestricted"
             rows.append(row)
 
         base_cols = [
@@ -1363,6 +1363,159 @@ def reset_password(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid password reset link.",
         ) from exc
+
+
+@auth_router.get(
+    "/users/by-role",
+    response_model=UsersByRoleResponse,
+)
+def get_users_by_role(
+    role: str,
+    current_user: UserInfo = Depends(
+        AuthUtils.get_current_user
+    ),
+) -> UsersByRoleResponse:
+    """
+    Retrieve active and verified users assigned
+    to the specified role.
+
+    This is a read-only user discovery endpoint,
+    not a user administration endpoint.
+    """
+
+    ensure_login_allowed(current_user)
+
+    role_name = role.strip().lower()
+
+    if not role_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Role name is required.",
+        )
+
+    with User.managed_session() as session:
+
+        users = (
+            session.query(User)
+            .options(
+                selectinload(User.profile).selectinload(
+                    Profile.organization
+                ),
+                selectinload(User.profile).selectinload(
+                    Profile.department
+                ),
+                selectinload(User.roles),
+            )
+            .filter(
+                User.is_active.is_(True),
+                User.is_verified.is_(True),
+                User.is_superuser.is_(False),
+                User.roles.any(
+                    (Role.name == role_name)
+                    & Role.is_active.is_(True)
+                ),
+            )
+            .order_by(User.username.asc())
+            .all()
+        )
+
+        results: list[UserRoleItem] = []
+
+        for user in users:
+
+            profile = user.profile
+
+            info = UserAOIService.attach(
+                user.to_object()
+            )
+
+            results.append(
+                UserRoleItem(
+                    id=user.id,
+                    username=user.username,
+                    profile_name=(
+                        profile.name
+                        if profile and profile.name
+                        else user.username
+                    ),
+                    organization=(
+                        profile.organization.name
+                        if profile and profile.organization
+                        else None
+                    ),
+                    department=(
+                        profile.department.name
+                        if profile and profile.department
+                        else None
+                    ),
+                    aoi_level=UserAOIService.get_level(info),
+                )
+            )
+
+    return UsersByRoleResponse(
+        role=role_name,
+        users=results,
+    )
+
+
+@auth_router.get(
+    "/users/{user_id}/aoi",
+    response_model=UserAOIResponse,
+)
+def get_user_aoi(
+    user_id: int,
+    current_user: UserInfo = Depends(
+        AuthUtils.get_current_user
+    ),
+) -> UserAOIResponse:
+    """
+    Retrieve the effective spatial jurisdiction
+    of a specific user.
+
+    AOI resolution is delegated to the registered
+    application-specific UserAOI implementation.
+    """
+
+    ensure_login_allowed(current_user)
+
+    # Users can retrieve their own AOI.
+    # Access to another user's AOI requires authorization.
+    if current_user.id != user_id:
+        _require_user_admin(current_user)
+
+    with User.managed_session() as session:
+
+        user = (
+            session.query(User)
+            .options(
+                selectinload(User.profile).selectinload(
+                    Profile.organization
+                ),
+                selectinload(User.profile).selectinload(
+                    Profile.department
+                ),
+                selectinload(User.roles),
+            )
+            .filter(User.id == user_id)
+            .first()
+        )
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found.",
+            )
+
+        user_info = user.to_object()
+
+    user_info = UserAOIService.attach(user_info)
+
+    return UserAOIResponse(
+        user_id=user_info.id,
+        username=user_info.username,
+        aoi_level=UserAOIService.get_level(user_info),
+        geojson=UserAOIService.get_geojson(user_info),
+    )
 
 for route in auth_router.routes:
     route.include_in_schema = False

@@ -46,7 +46,7 @@ Defined in `app/damapql/config_registry/aoi/base.py`:
 | `register_implementation` | `(cls, implementation: type[BaseUserAOI]) -> None` | Registers the host app's concrete AOI class at startup. |
 | `get_implementation` | `(cls) -> type[BaseUserAOI]` | Returns the registered class or `NullUserAOI`. |
 | `attach_user_aoi` | `(cls, user_obj: UserInfo) -> UserInfo` | Hydrates `UserInfo` with app-specific jurisdiction IDs during auth/session resolution. |
-| `get_user_aoi_level` | `(cls, user_obj: UserInfo) -> str` | Returns the user's effective hierarchy tier (e.g., `"province"`, `"district"`, `"mauza"`). |
+| `get_user_aoi_level` | `(cls, user_obj: UserInfo) -> str` | Returns the user's effective hierarchy tier (e.g., `"unrestricted"`, `"district"`, `"mauza"`). |
 | `get_user_aoi_wkt` | `(cls, current_user: UserInfo) -> Optional[str]` | Returns the user's AOI boundary geometry as **WKT in EPSG:3857** for PostGIS `ST_Intersects`. |
 | `get_user_aoi_geojson` | `(cls, current_user: UserInfo) -> Any` | Returns the user's AOI boundary as a GeoJSON `Feature` or `FeatureCollection`. |
 | `should_sync_from_payload` | `(cls, payload: Any) -> bool` | Checks whether an incoming user create/update request contains app-specific AOI fields. |
@@ -89,7 +89,7 @@ class UserAOI(BaseUserAOI, AppDBBase):
     region_id = Column(Integer, nullable=True)
     district_id = Column(Integer, nullable=True)
     sub_unit_id = Column(Integer, nullable=True)
-    aoi_level = Column(String(50), nullable=False, default="province")
+    aoi_level = Column(String(50), nullable=False, default="unrestricted")
 
     # 2. Store boundary geometry in EPSG:3857 (matching DAMapQL spatial queries)
     geom = Column(Geometry(geometry_type="MULTIPOLYGON", srid=3857), nullable=True)
@@ -116,7 +116,7 @@ class UserAOI(BaseUserAOI, AppDBBase):
             level = session.execute(
                 select(cls.aoi_level).where(cls.user_id == user_obj.id)
             ).scalar_one_or_none()
-            return level or "province"
+            return level or "unrestricted"
 
     @classmethod
     def get_user_aoi_wkt(cls, current_user: UserInfo) -> Optional[str]:
@@ -182,7 +182,7 @@ class UserAOI(BaseUserAOI, AppDBBase):
                 session.add(record)
 
             record.username = username
-            record.aoi_level = get_val("aoi_level") or record.aoi_level or "province"
+            record.aoi_level = get_val("aoi_level") or record.aoi_level or "unrestricted"
             record.region_id = get_val("region_id")
             record.district_id = get_val("district_id")
             record.sub_unit_id = get_val("sub_unit_id")

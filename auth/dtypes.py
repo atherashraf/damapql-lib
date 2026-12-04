@@ -1,4 +1,7 @@
-from typing import Optional, List
+# app/damapql/auth/dtypes.py
+from __future__ import annotations
+
+from typing import Any, List, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -10,7 +13,7 @@ class LoginType(BaseModel):
 class UserCreate(BaseModel):
     username: str
     profile_name: str
-    profile_email: EmailStr
+    profile_email: str
     profile_contact: Optional[str] = None
     designation: Optional[str] = None
 
@@ -20,14 +23,14 @@ class UserCreate(BaseModel):
     password: Optional[str] = None
     roles: List[str] = Field(default_factory=list)
 
-    # Allows app-specific AOI fields (aoi_level, aoi_id, district_id, wasa_div_id, etc.)
+    # Allows app-specific AOI fields (aoi_level, aoi_id, division_id, district_id, wasa_div_id, etc.)
     # to pass through to UserAOIService.sync(...) without hardcoding them in damapql.
     model_config = ConfigDict(extra="allow")
 
 
 class UserUpdate(BaseModel):
     profile_name: Optional[str] = None
-    profile_email: Optional[EmailStr] = None
+    profile_email: Optional[str] = None
     profile_contact: Optional[str] = None
     designation: Optional[str] = None
     password: Optional[str] = None
@@ -105,3 +108,24 @@ class RoleType(BaseModel):
 
 class EmailValidator(BaseModel):
     email: EmailStr
+
+
+class UserRoleItem(BaseModel):
+    id: int
+    username: str
+    profile_name: str
+    organization: Optional[str] = None
+    department: Optional[str] = None
+    aoi_level: Optional[str] = None
+
+
+class UsersByRoleResponse(BaseModel):
+    role: str
+    users: List[UserRoleItem] = Field(default_factory=list)
+
+
+class UserAOIResponse(BaseModel):
+    user_id: int
+    username: str
+    aoi_level: str
+    geojson: Optional[dict[str, Any]] = None
