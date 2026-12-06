@@ -84,6 +84,8 @@ def twofa_env(monkeypatch):
         id=10, application_code="LBDC", code="RAM_OPERATORS",
         is_active=True, permissions=["lbdc:advisory:tune", PERMISSION],
         encrypted_totp_secret="encrypted", last_accepted_step=None,
+        suspended_at=None, verified_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
     )
     db.team = team
     app.dependency_overrides[AuthUtils.get_current_user] = lambda: _fake_user()
@@ -93,6 +95,10 @@ def twofa_env(monkeypatch):
     )
     monkeypatch.setattr(
         twofa_module, "_get_active_team",
+        lambda session, application_code, team_code: team,
+    )
+    monkeypatch.setattr(
+        twofa_module, "_get_team",
         lambda session, application_code, team_code: team,
     )
     monkeypatch.setattr(twofa_module, "_consume_otp", lambda **kwargs: None)
@@ -196,15 +202,39 @@ def test_create_session_invalid_payload(client, twofa_env):
 
 
 def test_create_session_inactive_team(client, twofa_env, monkeypatch):
-    from fastapi import HTTPException
-
-    def reject(*args):
-        raise HTTPException(403, "Authenticator unavailable")
-
-    monkeypatch.setattr(twofa_module, "_get_active_team", reject)
+    twofa_env.team.is_active = False
+    consume = Mock()
+    monkeypatch.setattr(twofa_module, "_consume_otp", consume)
     response = client.post(f"{BASE_URL}/create_session", json=_create_payload())
     assert response.status_code == 403
-    assert response.json()["detail"] == "Authenticator unavailable"
+    assert response.json()["detail"] == "Authenticator administratively inactive"
+    consume.assert_not_called()
+    assert twofa_env.db.commits == 0
+    assert not twofa_env.db.added
+
+
+def test_create_session_suspended_team(client, twofa_env, monkeypatch):
+    twofa_env.team.suspended_at = datetime.now(timezone.utc)
+    consume = Mock()
+    monkeypatch.setattr(twofa_module, "_consume_otp", consume)
+    response = client.post(f"{BASE_URL}/create_session", json=_create_payload())
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Authenticator suspended"
+    consume.assert_not_called()
+    assert twofa_env.db.commits == 0
+    assert not twofa_env.db.added
+
+
+def test_create_session_pending_enrollment(client, twofa_env):
+    twofa_env.team.is_active = False
+    twofa_env.team.verified_at = None
+    response = client.post(f"{BASE_URL}/create_session", json=_create_payload())
+    assert response.status_code == 200, response.text
+    assert twofa_env.team.is_active is True
+    assert twofa_env.team.verified_at is not None
+    assert twofa_env.team.updated_at == twofa_env.team.verified_at
+    assert twofa_env.db.commits == 1
+    assert len(twofa_env.db.added) == 1
 
 
 def test_session_valid(client, twofa_env):

@@ -1,6 +1,7 @@
 # app/damapql/config_registry/aoi/base.py
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from geoalchemy2 import Geometry
@@ -10,6 +11,13 @@ from sqlalchemy.orm import declared_attr
 from app.damapql.auth.dtypes import UserInfo
 from app.damapql.utils.adapters.db import DBBase
 
+@dataclass(frozen=True)
+class AOIIdentity:
+    """Application-independent AOI identity."""
+
+    aoi_level: str | None = None
+    aoi_id: int | str | None = None
+    aoi_name: str | None = None
 
 class BaseUserAOI(DBBase):
     """
@@ -80,6 +88,19 @@ class BaseUserAOI(DBBase):
     def delete_user_aoi(cls, user_id: int) -> None:
         return None
 
+    @classmethod
+    def get_user_aoi_identity(
+            cls,
+            user_obj: UserInfo,
+    ) -> AOIIdentity:
+        """
+        Return the user's AOI identity.
+
+        Concrete applications should override this method
+        to resolve their application-specific boundaries.
+        """
+        return AOIIdentity()
+
 
 class NullUserAOI(BaseUserAOI):
     """Fallback when no AOI implementation is registered (unrestricted access)."""
@@ -107,3 +128,12 @@ class NullUserAOI(BaseUserAOI):
     @classmethod
     def get_user_aoi_level(cls, user_obj: UserInfo) -> str:
         return "unrestricted"
+
+    @classmethod
+    def get_user_aoi_identity(
+            cls,
+            user_obj: UserInfo,
+    ) -> AOIIdentity:
+        return AOIIdentity(
+            aoi_level="unrestricted",
+        )

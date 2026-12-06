@@ -117,6 +117,8 @@ class UserRoleItem(BaseModel):
     organization: Optional[str] = None
     department: Optional[str] = None
     aoi_level: Optional[str] = None
+    aoi_id: Optional[int | str] = None
+    aoi_name: Optional[str] = None
 
 
 class UsersByRoleResponse(BaseModel):
@@ -128,4 +130,6 @@ class UserAOIResponse(BaseModel):
     user_id: int
     username: str
     aoi_level: str
+    aoi_id: Optional[int | str] = None
+    aoi_name: Optional[str] = None
     geojson: Optional[dict[str, Any]] = None

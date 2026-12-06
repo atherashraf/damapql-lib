@@ -1,11 +1,9 @@
-Here is a complete, developer-ready `README.md` documenting how **User Area of Interest (AOI)** works inside `damapql` and how to extend it in any host application (such as WASA, LBDC, PLRA, or GeoCAD).
-
----
 
 ```markdown
 # User Area of Interest (AOI) — `config_registry` Guide
 
-The `config_registry.aoi` module provides an application-independent **Inversion of Control (IoC)** contract for user-level spatial jurisdiction and row/feature security inside **DAMapQL**.
+The `config_registry.aoi` module provides an application-independent 
+**Inversion of Control (IoC)** contract for user-level spatial jurisdiction and row/feature security inside **DAMapQL**.
 
 Instead of hardcoding domain tables (e.g., WASA divisions, LBDC canal circles, PLRA mauzas, or GeoCAD blocks) into DAMapQL core, DAMapQL interacts strictly with `BaseUserAOI` and `UserAOIService`. Each host application registers its own concrete model at startup.
 
@@ -65,7 +63,7 @@ Follow these 4 steps to add User AOI support to a new or existing application (`
 
 Create `app/<app_name>/config/aoi.py` (or inside `app/<app_name>/models/`) inheriting from `BaseUserAOI` and your app's SQLAlchemy base:
 
-```python
+```shell
 # app/<app_name>/config/aoi.py
 from __future__ import annotations
 import json
@@ -207,7 +205,7 @@ class UserAOI(BaseUserAOI, AppDBBase):
 
 `manage.py sync_schema` scans `app.<app_name>.models` by default. If you placed `UserAOI` inside `app/<app_name>/config/aoi.py`, re-export it in `app/<app_name>/models/__init__.py`:
 
-```python
+```shell
 # app/<app_name>/models/__init__.py
 from app.<app_name>.config.aoi import UserAOI
 
@@ -221,7 +219,7 @@ __all__ = ["UserAOI"]
 
 Wire `UserAOI` into `BaseUserAOI` inside your application's bootstrap extension:
 
-```python
+```shell
 # app/<app_name>/app_extension.py
 from fastapi import FastAPI
 from app.damapql.config_registry import (
@@ -269,7 +267,7 @@ DAMAPQL_APP_EXTENSIONS = [
 
 Never import your app's `UserAOI` model inside `damapql` core modules. Always call `UserAOIService`:
 
-```python
+```shell
 from app.damapql.config_registry.aoi.service import UserAOIService
 
 # 1. Get WKT in EPSG:3857 for PostGIS ST_Intersects filtering
@@ -302,11 +300,5 @@ UserAOIService.delete(user_id=user.id)
 * **Quick Verification**:
 ```bash
 python -c "from main import app; from app.damapql.config_registry import UserAOIService; m = UserAOIService.get_model(); print(f'{m.__module__}.{m.__name__}')"
-
-```
-
-
-
-```
 
 ```

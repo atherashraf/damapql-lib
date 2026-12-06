@@ -1377,7 +1377,7 @@ def get_users_by_role(
 ) -> UsersByRoleResponse:
     """
     Retrieve active and verified users assigned
-    to the specified role.
+    to the specified role, including their AOI identity.
 
     This is a read-only user discovery endpoint,
     not a user administration endpoint.
@@ -1425,7 +1425,7 @@ def get_users_by_role(
 
             profile = user.profile
 
-            info = UserAOIService.attach(
+            aoi = UserAOIService.get_identity(
                 user.to_object()
             )
 
@@ -1448,7 +1448,11 @@ def get_users_by_role(
                         if profile and profile.department
                         else None
                     ),
-                    aoi_level=UserAOIService.get_level(info),
+
+                    # Generic AOI identity
+                    aoi_level=aoi.aoi_level,
+                    aoi_id=aoi.aoi_id,
+                    aoi_name=aoi.aoi_name,
                 )
             )
 
@@ -1478,8 +1482,6 @@ def get_user_aoi(
 
     ensure_login_allowed(current_user)
 
-    # Users can retrieve their own AOI.
-    # Access to another user's AOI requires authorization.
     if current_user.id != user_id:
         _require_user_admin(current_user)
 
@@ -1508,12 +1510,14 @@ def get_user_aoi(
 
         user_info = user.to_object()
 
-    user_info = UserAOIService.attach(user_info)
+    aoi = UserAOIService.get_identity(user_info)
 
     return UserAOIResponse(
         user_id=user_info.id,
         username=user_info.username,
-        aoi_level=UserAOIService.get_level(user_info),
+        aoi_level=aoi.aoi_level,
+        aoi_id=aoi.aoi_id,
+        aoi_name=aoi.aoi_name,
         geojson=UserAOIService.get_geojson(user_info),
     )
 
