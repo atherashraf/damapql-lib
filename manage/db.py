@@ -57,10 +57,66 @@ Example:
 
 3. Introspect existing tables into DBBase SQLAlchemy models:
     python -m app.damapql.manage inspectdb --app_label plra --schema public --strip_prefix plra_
+
+4. Backup and restore DCH PostgreSQL databases:
+
+    Prerequisites:
+        pg_dump --version
+        pg_restore --version
+
+    Dump all configured DCH PostgreSQL databases:
+        python -m app.damapql.manage dump_dch_databases
+
+    Dump a specific database:
+        python -m app.damapql.manage dump_dch_databases --db_key dch_data
+
+    Dump databases to a custom backup directory:
+        python -m app.damapql.manage dump_dch_databases --output_dir D:/PLRA_Backups
+
+    Dump using a specific PostgreSQL binary directory:
+        python -m app.damapql.manage dump_dch_databases --pg_bin_dir "C:/Program Files/PostgreSQL/17/bin"
+
+    Preview database restoration (dry run):
+        python -m app.damapql.manage restore_dch_databases --backup_dir backups/postgres/20261209_143000
+
+    Restore all databases included in the backup:
+        python -m app.damapql.manage restore_dch_databases --backup_dir backups/postgres/20261209_143000 --dry_run false --yes true
+
+    Restore a specific database:
+        python -m app.damapql.manage restore_dch_databases --backup_dir backups/postgres/20261209_143000 --db_key dch_data --dry_run false --yes true
+
+    Restore a specific database and replace existing objects:
+        python -m app.damapql.manage restore_dch_databases --backup_dir backups/postgres/20261209_143000 --db_key dch_data --clean true --dry_run false --yes true
+
+    Restore using a specific PostgreSQL binary directory:
+        python -m app.damapql.manage restore_dch_databases --backup_dir backups/postgres/20261209_143000 --pg_bin_dir "C:/Program Files/PostgreSQL/17/bin" --dry_run false --yes true
+
+    Important Notes:
+        - Only PostgreSQL configurations in DCH_DATABASES are processed.
+        - Backups are stored in timestamped directories.
+        - Database dumps use PostgreSQL compressed custom format.
+        - Each backup includes a manifest.json and SHA-256 checksums.
+        - Restore defaults to dry_run=True.
+        - Actual restoration requires dry_run=False and yes=True.
+        - clean=True drops existing objects represented in the backup.
+        - Target databases must already exist.
+        - Each database restoration runs within a single transaction.
+        - Backup checksums are verified before restoration.
+        - Stop application writes before coordinated backup or restoration.
+        - PostgreSQL backups do not include MinIO objects.
+        - PostgreSQL cluster-level roles and tablespaces are not included.
+        - Backup files are compressed but not encrypted.
 """
 import importlib
 import pkgutil
 import re
+import os
+import json
+import hashlib
+import shutil
+import subprocess
+
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -919,3 +975,660 @@ def inspectdb(
         print(f"✅ Generated {len(model_blocks)} DBBase model(s) -> {out_path}")
     else:
         print(final_code)
+
+# =====================================================================
+# PostgreSQL Backup / Restore Helpers
+# =====================================================================
+
+def _get_dch_postgres_configs(
+    db_key: Optional[str] = None,
+) -> dict:
+
+    if db_key is not None:
+
+        if db_key not in DCH_DATABASES:
+            raise ValueError(
+                f"Database key '{db_key}' not found "
+                f"in DCH_DATABASES."
+            )
+
+        sources = {
+            db_key: DCH_DATABASES[db_key]
+        }
+
+    else:
+        sources = DCH_DATABASES
+
+    configs = {}
+
+    for key, cfg in sources.items():
+
+        if (
+            not isinstance(cfg, dict)
+            or str(cfg.get("engine", "")).lower()
+            != "postgresql"
+        ):
+            if db_key is not None:
+                raise ValueError(
+                    f"'{key}' is not a PostgreSQL database."
+                )
+
+            continue
+
+        if not all(
+            cfg.get(field)
+            for field in ("host", "name", "user")
+        ):
+            raise ValueError(
+                f"Incomplete database configuration: '{key}'"
+            )
+
+        if not re.fullmatch(
+            r"[a-zA-Z0-9_-]+",
+            key,
+        ):
+            raise ValueError(
+                f"Invalid database key: '{key}'"
+            )
+
+        configs[key] = cfg
+
+    if not configs:
+        raise ValueError(
+            "No PostgreSQL databases selected."
+        )
+
+    return configs
+
+
+def _get_postgres_tool(
+    tool_name: str,
+    pg_bin_dir: Optional[str] = None,
+) -> str:
+
+    if pg_bin_dir:
+
+        executable_name = (
+            f"{tool_name}.exe"
+            if os.name == "nt"
+            else tool_name
+        )
+
+        executable = (
+            Path(pg_bin_dir).resolve()
+            / executable_name
+        )
+
+        if not executable.is_file():
+            raise FileNotFoundError(
+                f"PostgreSQL utility not found: "
+                f"{executable}"
+            )
+
+        return str(executable)
+
+    executable = shutil.which(tool_name)
+
+    if not executable:
+        raise FileNotFoundError(
+            f"'{tool_name}' was not found in PATH. "
+            f"Specify --pg_bin_dir."
+        )
+
+    return executable
+
+
+def _postgres_connection_args(
+    cfg: dict,
+) -> list[str]:
+
+    return [
+        "--host", str(cfg["host"]),
+        "--port", str(cfg.get("port") or 5432),
+        "--username", str(cfg["user"]),
+        "--dbname", str(cfg["name"]),
+        "--no-password",
+    ]
+
+
+def _postgres_environment(
+    cfg: dict,
+) -> dict:
+
+    env = os.environ.copy()
+
+    # Avoid inheriting an unrelated database password.
+    env.pop("PGPASSWORD", None)
+
+    password = cfg.get("password")
+
+    if password is not None:
+        env["PGPASSWORD"] = str(password)
+
+    return env
+
+
+def _file_sha256(
+    file_path: Path,
+) -> str:
+
+    digest = hashlib.sha256()
+
+    with file_path.open("rb") as file:
+
+        for chunk in iter(
+            lambda: file.read(1024 * 1024),
+            b"",
+        ):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+# =====================================================================
+# Dump DCH Databases
+# =====================================================================
+
+def dump_dch_databases(
+    db_key: Optional[str] = None,
+    output_dir: str = "backups/postgres",
+    pg_bin_dir: Optional[str] = None,
+    compression: int = 6,
+) -> str:
+    """
+    Dump configured DCH PostgreSQL databases.
+
+    CLI:
+        python -m app.damapql.manage dump_dch_databases
+
+        python -m app.damapql.manage dump_dch_databases \
+            --db_key dch_data
+
+        python -m app.damapql.manage dump_dch_databases \
+            --output_dir D:/PLRA_Backups
+
+    Returns:
+        Path to the generated backup directory.
+    """
+
+    if not 0 <= compression <= 9:
+        raise ValueError(
+            "Compression must be between 0 and 9."
+        )
+
+    configs = _get_dch_postgres_configs(db_key)
+
+    pg_dump = _get_postgres_tool(
+        "pg_dump",
+        pg_bin_dir,
+    )
+
+    pg_restore = _get_postgres_tool(
+        "pg_restore",
+        pg_bin_dir,
+    )
+
+    timestamp = datetime.now().strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    backup_dir = (
+        Path(output_dir).resolve()
+        / timestamp
+    )
+
+    backup_dir.mkdir(
+        parents=True,
+        exist_ok=False,
+        mode=0o700,
+    )
+
+    manifest = {
+        "format_version": 1,
+        "backup_type": "postgresql_custom",
+        "created_at": datetime.now(
+            timezone.utc
+        ).isoformat(),
+        "status": "IN_PROGRESS",
+        "databases": [],
+    }
+
+    manifest_path = backup_dir / "manifest.json"
+
+    def save_manifest():
+
+        temporary_path = (
+            backup_dir / "manifest.json.partial"
+        )
+
+        temporary_path.write_text(
+            json.dumps(
+                manifest,
+                indent=4,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        temporary_path.replace(manifest_path)
+
+    save_manifest()
+
+    da_logger.info(
+        f"Backup directory: {backup_dir}"
+    )
+
+    da_logger.info(
+        f"Databases selected: {len(configs)}"
+    )
+
+    successful = 0
+    failed = 0
+
+    for key, cfg in configs.items():
+
+        dump_path = backup_dir / f"{key}.dump"
+
+        temporary_path = (
+            backup_dir / f"{key}.dump.partial"
+        )
+
+        entry = {
+            "db_key": key,
+            "database": str(cfg["name"]),
+            "host": str(cfg["host"]),
+            "port": int(cfg.get("port") or 5432),
+            "file": dump_path.name,
+            "status": "IN_PROGRESS",
+        }
+
+        manifest["databases"].append(entry)
+
+        save_manifest()
+
+        try:
+
+            da_logger.info(
+                f"Dumping '{key}' "
+                f"({cfg['name']})..."
+            )
+
+            command = [
+                pg_dump,
+                *_postgres_connection_args(cfg),
+                "--format=custom",
+                f"--compress={compression}",
+                "--file", str(temporary_path),
+            ]
+
+            subprocess.run(
+                command,
+                env=_postgres_environment(cfg),
+                check=True,
+            )
+
+            if (
+                not temporary_path.is_file()
+                or temporary_path.stat().st_size == 0
+            ):
+                raise RuntimeError(
+                    "Database dump is empty or missing."
+                )
+
+            # Verify that PostgreSQL can read the
+            # archive's table of contents.
+
+            subprocess.run(
+                [
+                    pg_restore,
+                    "--list",
+                    str(temporary_path),
+                ],
+                stdout=subprocess.DEVNULL,
+                check=True,
+            )
+
+            checksum = _file_sha256(
+                temporary_path
+            )
+
+            temporary_path.replace(dump_path)
+
+            size_bytes = dump_path.stat().st_size
+
+            entry.update({
+                "status": "SUCCESS",
+                "size_bytes": size_bytes,
+                "sha256": checksum,
+                "completed_at": datetime.now(
+                    timezone.utc
+                ).isoformat(),
+            })
+
+            successful += 1
+
+            da_logger.info(
+                f"Backup completed: {key} "
+                f"({size_bytes / 1024**2:.2f} MB)"
+            )
+
+        except Exception as exc:
+
+            temporary_path.unlink(
+                missing_ok=True
+            )
+
+            entry["status"] = "FAILED"
+            entry["error"] = str(exc)
+
+            failed += 1
+
+            da_logger.error(
+                f"Backup failed for '{key}': {exc}"
+            )
+
+        finally:
+            save_manifest()
+
+    manifest.update({
+        "status": (
+            "SUCCESS"
+            if failed == 0
+            else "FAILED"
+        ),
+        "completed_at": datetime.now(
+            timezone.utc
+        ).isoformat(),
+        "successful": successful,
+        "failed": failed,
+    })
+
+    save_manifest()
+
+    print("\n========================================")
+    print("PostgreSQL Backup Summary")
+    print("========================================")
+    print(f"Directory  : {backup_dir}")
+    print(f"Databases  : {len(configs)}")
+    print(f"Successful : {successful}")
+    print(f"Failed     : {failed}")
+    print(f"Manifest   : {manifest_path}")
+    print("========================================")
+
+    if failed:
+        raise RuntimeError(
+            f"Backup failed for {failed} database(s)."
+        )
+
+    return str(backup_dir)
+
+
+# =====================================================================
+# Restore DCH Databases
+# =====================================================================
+
+def restore_dch_databases(
+    backup_dir: str,
+    db_key: Optional[str] = None,
+    pg_bin_dir: Optional[str] = None,
+    clean: bool = False,
+    dry_run: bool = True,
+    yes: bool = False,
+    verify_checksum: bool = True,
+) -> None:
+    """
+    Restore DCH PostgreSQL databases from a backup.
+
+    CLI Preview:
+        python -m app.damapql.manage restore_dch_databases \
+            --backup_dir backups/postgres/20261209_143000
+
+    CLI Restore:
+        python -m app.damapql.manage restore_dch_databases \
+            --backup_dir backups/postgres/20261209_143000 \
+            --dry_run false --yes true
+
+    Existing database restore:
+        python -m app.damapql.manage restore_dch_databases \
+            --backup_dir backups/postgres/20261209_143000 \
+            --db_key dch_data \
+            --clean true --dry_run false --yes true
+    """
+
+    backup_path = Path(backup_dir).resolve()
+
+    manifest_path = (
+        backup_path / "manifest.json"
+    )
+
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Backup manifest not found: "
+            f"{manifest_path}"
+        )
+
+    manifest = json.loads(
+        manifest_path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    if manifest.get("format_version") != 1:
+        raise ValueError(
+            "Unsupported backup manifest version."
+        )
+
+    if manifest.get("status") != "SUCCESS":
+        raise ValueError(
+            "The backup did not complete successfully."
+        )
+
+    if manifest.get("backup_type") != "postgresql_custom":
+        raise ValueError(
+            "Unsupported backup archive format."
+        )
+
+    configs = _get_dch_postgres_configs(db_key)
+
+    pg_restore = _get_postgres_tool(
+        "pg_restore",
+        pg_bin_dir,
+    )
+
+    restore_items = []
+
+    # =========================================================
+    # Validate all archives before modifying any database
+    # =========================================================
+
+    for entry in manifest.get("databases", []):
+
+        key = entry["db_key"]
+
+        if db_key is not None and key != db_key:
+            continue
+
+        if entry.get("status") != "SUCCESS":
+            raise ValueError(
+                f"Invalid backup entry: '{key}'"
+            )
+
+        cfg = configs.get(key)
+
+        if cfg is None:
+            raise ValueError(
+                f"Database '{key}' is not configured "
+                f"in DCH_DATABASES."
+            )
+
+        if entry["database"] != str(cfg["name"]):
+            raise ValueError(
+                f"Database name mismatch for '{key}'. "
+                f"Backup={entry['database']}, "
+                f"Target={cfg['name']}"
+            )
+
+        file_name = entry["file"]
+
+        if file_name != f"{key}.dump":
+            raise ValueError(
+                f"Unexpected archive name: {file_name}"
+            )
+
+        dump_path = (
+            backup_path / file_name
+        ).resolve()
+
+        if dump_path.parent != backup_path:
+            raise ValueError(
+                "Invalid backup archive path."
+            )
+
+        if not dump_path.is_file():
+            raise FileNotFoundError(
+                f"Dump file not found: {dump_path}"
+            )
+
+        if (
+            dump_path.stat().st_size
+            != entry["size_bytes"]
+        ):
+            raise RuntimeError(
+                f"Backup size mismatch for '{key}'."
+            )
+
+        if verify_checksum:
+
+            da_logger.info(
+                f"Verifying checksum: '{key}'"
+            )
+
+            actual_checksum = _file_sha256(
+                dump_path
+            )
+
+            if actual_checksum != entry["sha256"]:
+                raise RuntimeError(
+                    f"Checksum verification failed "
+                    f"for '{key}'."
+                )
+
+        subprocess.run(
+            [
+                pg_restore,
+                "--list",
+                str(dump_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+
+        restore_items.append(
+            (key, cfg, dump_path)
+        )
+
+    if not restore_items:
+        raise ValueError(
+            "No matching database backups found."
+        )
+
+
+    # =========================================================
+    # Display restore plan
+    # =========================================================
+
+    print("\n========================================")
+    print("PostgreSQL Restore Plan")
+    print("========================================")
+    print(f"Backup directory : {backup_path}")
+    print(f"Databases        : {len(restore_items)}")
+    print(f"Clean            : {clean}")
+    print(f"Dry run          : {dry_run}")
+    print(f"Verify checksum  : {verify_checksum}")
+
+    for key, cfg, dump_path in restore_items:
+
+        print(
+            f"\n{key}: "
+            f"{cfg['host']}:"
+            f"{cfg.get('port') or 5432}/"
+            f"{cfg['name']}"
+        )
+
+        print(f"  Archive: {dump_path.name}")
+
+    print("========================================")
+
+    if dry_run:
+        print(
+            "\nDry run completed. "
+            "No databases were modified."
+        )
+        return
+
+    if not yes:
+        raise RuntimeError(
+            "Restore requires explicit confirmation. "
+            "Use --dry_run false --yes true."
+        )
+
+    # =========================================================
+    # Execute restore
+    # =========================================================
+
+    successful = 0
+
+    for key, cfg, dump_path in restore_items:
+
+        da_logger.info(
+            f"Restoring '{key}' "
+            f"({cfg['name']})..."
+        )
+
+        command = [
+            pg_restore,
+            *_postgres_connection_args(cfg),
+            "--exit-on-error",
+            "--single-transaction",
+        ]
+
+        if clean:
+            command.extend([
+                "--clean",
+                "--if-exists",
+            ])
+
+        command.append(str(dump_path))
+
+        try:
+
+            subprocess.run(
+                command,
+                env=_postgres_environment(cfg),
+                check=True,
+            )
+
+            successful += 1
+
+            da_logger.info(
+                f"Restore completed: '{key}'"
+            )
+
+        except subprocess.CalledProcessError as exc:
+
+            da_logger.error(
+                f"Restore failed for '{key}'. "
+                f"Exit code: {exc.returncode}"
+            )
+
+            raise RuntimeError(
+                f"Restore failed for '{key}'. "
+                f"{successful} previous database(s) "
+                f"were restored successfully. "
+                f"Remaining databases were not restored."
+            ) from exc
+
+    print("\n========================================")
+    print("PostgreSQL Restore Summary")
+    print("========================================")
+    print(f"Successful : {successful}")
+    print("========================================")

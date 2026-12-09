@@ -43,6 +43,8 @@ from .db import (
     add_db_connection,
     update_db_connection_localhost,
     inspectdb,
+    dump_dch_databases,
+    restore_dch_databases,
 )
 
 from .dch import (
@@ -114,6 +116,8 @@ COMMANDS = {
     "minio_bucket_info": minio_bucket_info,
     "ingest_layer": ingest_layer,
     "download_layer": download_layer,
+    "dump_dch_databases": dump_dch_databases,
+    "restore_dch_databases": restore_dch_databases,
 
     # workflow
     "insert_base_workflow": insert_base_workflow,

@@ -60,6 +60,13 @@ from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.crypto import CryptoUtils
 from digitalarzengine.utils.singletons import da_logger
 
+from datetime import datetime, timezone
+import getpass
+import os
+
+from app.damapql.auth.manager.google_authenticator_manager import GoogleAuthenticatorManager
+from app.damapql.auth.models import OTPAuthenticator
+
 # Create security and access-control records:
 #
 #     python -m app.damapql.manage createsuperuser
@@ -274,8 +281,82 @@ def _prompt_unique_username() -> str:
 #         for user in users:
 #             da_logger.info(user.username)
 
-def get_user_password(username: str):
-    user = User.get_user(username)
-    da_logger.info("user", user)
+# def get_user_password(username: str):
+#     user = User.get_user(username)
+#     da_logger.info("user", user)
+#     password = CryptoUtils().decrypt_txt(str(user.password))
+#     da_logger.success(f"{username} password is {password}")
+
+
+
+
+def _verify_and_consume_admin_totp(
+    application_code: str,
+    code: str,
+) -> None:
+    """Prompt for a 6-digit TOTP first, verify it, and consume its step."""
+    key = os.environ.get("DAMAPQL_OTP_ENCRYPTION_KEY")
+    if not key:
+        raise RuntimeError("DAMAPQL_OTP_ENCRYPTION_KEY is not configured")
+
+    manager = GoogleAuthenticatorManager(encryption_key=key)
+    app_code, team_code = GoogleAuthenticatorManager.normalize_identity(
+        application_code, code
+    )
+
+    # 1. Ask for TOTP first before touching target user credentials
+    otp = getpass.getpass("Enter Google Authenticator 6-digit code: ").strip()
+    if manager.normalize_otp(otp) is None:
+        raise ValueError("OTP must contain exactly six digits")
+
+    # 2. Verify active status and consume the TOTP step
+    with OTPAuthenticator.managed_session(app_label="auth") as session:
+        record = (
+            session.query(OTPAuthenticator)
+            .filter_by(application_code=app_code, code=team_code)
+            .with_for_update()
+            .first()
+        )
+        if record is None:
+            raise ValueError(f"Authenticator {app_code}:{team_code} not found")
+        if record.suspended_at is not None:
+            raise ValueError("Authenticator is administratively suspended")
+        if not record.is_active:
+            raise ValueError(
+                f"Authenticator {app_code}:{team_code} is not active; verify enrollment first"
+            )
+
+        secret = manager.decrypt_secret(record.encrypted_totp_secret)
+        step = manager.get_matched_step(
+            secret=secret,
+            otp_code=otp,
+            valid_window=1,
+            last_accepted_step=record.last_accepted_step,
+        )
+        if step is None:
+            raise ValueError("Invalid, expired, or previously used OTP")
+
+        record.last_accepted_step = step
+        record.verified_at = record.verified_at or datetime.now(timezone.utc)
+        session.commit()
+
+
+def get_user_password(
+    username: str,
+    application_code: str = "DAMAPQL",
+    code: str = "SECOPS",
+):
+    """Require a valid TOTP before decrypting and displaying a user's password."""
+    _verify_and_consume_admin_totp(
+        application_code=application_code,
+        code=code,
+    )
+
+    normalized_username = username.strip().lower()
+    user = User.get_user(normalized_username)
+    if not user:
+        raise ValueError(f"User '{normalized_username}' not found")
+
+    da_logger.info(f"user: {user}")
     password = CryptoUtils().decrypt_txt(str(user.password))
-    da_logger.success(f"{username} password is {password}")
+    da_logger.success(f"{normalized_username} password is {password}")
