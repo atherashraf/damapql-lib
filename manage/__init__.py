@@ -58,7 +58,7 @@ from .dch import (
 from .data_management import dumpdata, loaddata, create_stac
 
 from .init_project import init_project_db
-from .workflow import insert_base_workflow
+from .workflow import insert_base_workflow, export_workflow_dict
 
 COMMANDS = {
     # manage user / auth
@@ -121,4 +121,5 @@ COMMANDS = {
 
     # workflow
     "insert_base_workflow": insert_base_workflow,
+    "export_workflow_dict": export_workflow_dict
 }

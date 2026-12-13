@@ -1,6 +1,5 @@
-# app/damapql/manage/workflows.py
 """
-DAMapQL Workflow Definition Seeding Command
+DAMapQL workflow definition seeding and export commands
 
 Usage:
     # Seed all workflows defined under app/plra/workflows/
@@ -11,12 +10,17 @@ Usage:
 
     # Force overwrite existing DB definitions with code defaults
     python -m app.damapql.manage insert_base_workflow --app_label plra --update true
+
+    # Export the active workflow to a Python module
+    python -m app.damapql.manage export_workflow_dict --output_path workflow_exports/green_parcel_export.py
 """
 # app/damapql/manage/workflow.py
 from __future__ import annotations
 
 import importlib
 import pkgutil
+from pathlib import Path
+from pprint import pformat
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 from sqlalchemy import URL, create_engine, select
@@ -25,14 +29,8 @@ from sqlalchemy.orm import Session
 from app.damapql.manage.helpers import _to_bool
 from settings import DA_APPS, DATABASES
 
-# from app.damapql.config_registry.workflows.models import WorkflowDefinitionModel
-# from app.damapql.config_registry.workflows.schemas import WorkflowDefinition
-# from app.damapql.manage.helpers import _to_bool
-# from settings import DA_APPS, DATABASES
-
 if TYPE_CHECKING:
     from app.damapql.config_registry.workflows.schemas import WorkflowDefinition
-
 
 
 def _get_default_sync_engine():
@@ -224,3 +222,54 @@ def insert_base_workflow(
         f"\n✅ Workflow seed complete for app='{app_label}' | "
         f"Inserted: {inserted}, Updated: {updated}, Skipped: {skipped}"
     )
+
+
+def export_workflow_dict(
+    workflow_key: str = "green_parcel_workflow",
+    output_path: str = "",
+) -> None:
+    """Print the active workflow or write it to a new file, creating parent folders."""
+    from app.damapql.auth.models import User
+    from app.damapql.config_registry.workflows.models import WorkflowDefinitionModel
+
+    workflow_key = workflow_key.strip()
+    constant = workflow_key.upper().replace("-", "_")
+    if not constant.isidentifier():
+        raise SystemExit(f"Cannot derive a Python constant from {workflow_key!r}.")
+
+    model = WorkflowDefinitionModel
+    query = select(model.definition_json).where(
+        model.workflow_key == workflow_key,
+        model.is_active.is_(True),
+    )
+    with User.managed_session() as session:
+        row = session.execute(query).one_or_none()
+
+    if row is None:
+        raise SystemExit(f"No active database workflow found for {workflow_key!r}.")
+
+    definition = row[0]
+    if not isinstance(definition, dict) or definition.get("workflow_key") != workflow_key:
+        raise SystemExit(f"Invalid stored workflow definition for {workflow_key!r}.")
+
+    formatted = pformat(definition, width=100, sort_dicts=False)
+    source = (
+        "from app.damapql.config_registry import WorkflowDefinition\n\n"
+        f"{constant}_DICT = {formatted}\n\n"
+        f"{constant} = WorkflowDefinition.model_validate(\n"
+        f"    {constant}_DICT\n"
+        ")\n"
+    )
+
+    if not output_path:
+        print(source, end="")
+        return
+
+    destination = Path(output_path)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(source)
+    except OSError as exc:
+        raise SystemExit(f"Cannot write {destination}: {exc}") from exc
+    print(f"Exported {workflow_key} to {destination}")

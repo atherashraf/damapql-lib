@@ -197,6 +197,8 @@ class WorkflowEngineService:
             user: UserInfo,
             session: Optional[Session] = None,
             page_key: Optional[str] = None,
+        *,
+        formal_submission: bool = False,
     ) -> List[WorkflowTransitionConfig]:
         wf_def = BaseWorkflowRegistry.get_workflow(instance.workflow_key, session=session)
         if not wf_def:
@@ -204,6 +206,11 @@ class WorkflowEngineService:
 
         allowed: List[WorkflowTransitionConfig] = []
         for t in wf_def.transitions:
+            if instance.workflow_key == "green_parcel_workflow":
+                if t.action == "COMPLETE_AUTO_QC":
+                    continue
+                if t.action in {"SUBMIT_FOR_QC", "RESUBMIT_FOR_QC"} and not formal_submission:
+                    continue
             if t.from_state != instance.current_state:
                 continue
 
@@ -248,6 +255,8 @@ class WorkflowEngineService:
         req: ExecuteTransitionRequest,
         user: UserInfo,
         background_tasks: Optional[BackgroundTasks] = None,
+        *,
+        formal_submission: bool = False,
     ) -> WorkflowInstance:
         instance = session.query(WorkflowInstance).filter_by(id=instance_id).first()
         if not instance:
@@ -259,6 +268,7 @@ class WorkflowEngineService:
             user,
             session=session,
             page_key=req.page_key,
+            formal_submission=formal_submission,
         )
 
         transition = next(
