@@ -1,0 +1,88 @@
+# Copy this file to .env and replace all placeholder values.
+# Never commit the populated .env file.
+
+# -----------------------------------------------------------------------------
+# RUNTIME
+# -----------------------------------------------------------------------------
+
+IS_LOCAL=True
+IS_DOCKER=False
+APP_FE_URL=http://localhost:5173
+APP_NAME=damapql
+
+# -------------------------------------------------------------------------------
+# Spatial Defaults & Viewport Extents
+# -------------------------------------------------------------------------------
+DEFAULT_SRID=3857
+DEFAULT_EXTENT_SRID=3857
+DEFAULT_EXTENT=6775796.0,2716186.0,8665099.0,4457375.0
+
+# -----------------------------------------------------------------------------
+# DAMAPQL CORE DATABASE
+# -----------------------------------------------------------------------------
+
+DCH_ENGINE=postgresql
+DCH_HOST=localhost
+DCH_PORT=5432
+DCH_USER=postgres
+DCH_PASSWORD=change-me
+DCH_NAME=damapql
+
+# -----------------------------------------------------------------------------
+# OPTIONAL SHARED DATA DATABASE
+# -----------------------------------------------------------------------------
+
+DATA_ENGINE=postgresql
+DATA_HOST=localhost
+DATA_PORT=5432
+DATA_USER=postgres
+DATA_PASSWORD=change-me
+DATA_NAME=shared_data
+
+# -----------------------------------------------------------------------------
+# APPLICATION-SPECIFIC DATABASE
+# Rename APP_DATA_* in settings or replace it with a project prefix such as
+# WASA_*, LBDC_*, or GEOCAD_*.
+# -----------------------------------------------------------------------------
+
+APP_DATA_ENGINE=postgresql
+APP_DATA_HOST=localhost
+APP_DATA_PORT=5432
+APP_DATA_USER=postgres
+APP_DATA_PASSWORD=change-me
+APP_DATA_NAME=application_data
+
+# -----------------------------------------------------------------------------
+# SECURITY
+# Generate independent values with app.damapql.manage.
+# -----------------------------------------------------------------------------
+
+SECRET_KEY=
+CRYPTO_KEY=
+JWT_SECRET_KEY=
+JWT_REFRESH_SECRET_KEY=
+
+# -----------------------------------------------------------------------------
+# EMAIL
+# -----------------------------------------------------------------------------
+
+GMAIL_PASS_CODE=
+
+# -----------------------------------------------------------------------------
+# MINIO / S3 OBJECT STORAGE
+# -----------------------------------------------------------------------------
+
+MINIO_ENDPOINT=localhost:9000
+MINIO_ACCESS_KEY=minioadmin
+MINIO_SECRET_KEY=minioadmin
+MINIO_SECURE=False
+MINIO_BUCKET_NAME=damapql-rasters
+
+# -----------------------------------------------------------------------------
+# OPTIONAL AWS S3 STORAGE (If using AWS S3 directly)
+# -----------------------------------------------------------------------------
+
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+AWS_REGION_NAME=us-east-1
+AWS_STORAGE_BUCKET_NAME=
