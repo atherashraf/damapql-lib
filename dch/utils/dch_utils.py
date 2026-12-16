@@ -23,7 +23,7 @@ from app.damapql.dch_settings import APP_NAME
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.services.spatial_db import SpatialDB
 from app.damapql.utils.adapters.services.db_query import DBQuery
-from settings import DEFAULT_EXTENT, DEFAULT_SRID, DEFAULT_EXTENT_SRID
+from app.damapql.dch_settings import DEFAULT_EXTENT, DEFAULT_SRID, DEFAULT_EXTENT_SRID
 
 
 class DCHUtils:

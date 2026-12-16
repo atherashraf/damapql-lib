@@ -3,7 +3,7 @@ from typing import List, Optional, Tuple
 
 from sqlalchemy import text
 
-from settings import DEFAULT_EXTENT, DEFAULT_SRID
+from app.damapql.dch_settings import DEFAULT_EXTENT, DEFAULT_SRID
 
 
 class SpatialAnalyzer:

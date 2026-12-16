@@ -25,6 +25,17 @@ JWT_REFRESH_SECRET_KEY=os.getenv("JWT_REFRESH_SECRET_KEY")
 
 
 
+DEFAULT_EXTENT = [
+    float(v.strip())
+    for v in os.getenv(
+        "DEFAULT_EXTENT",
+        "6775796.0,2716186.0,8665099.0,4457375.0"
+    ).split(",")
+] # deafualt is punjab extent
+
+DEFAULT_EXTENT_SRID = int(os.getenv("DEFAULT_EXTENT_SRID", "3857"))
+DEFAULT_SRID = int(os.getenv("DEFAULT_SRID", "3857"))
+
 DCH_DB_KEY="default"
 DCH_DATA_DB_KEY = "default"
 DCH_APPS = {

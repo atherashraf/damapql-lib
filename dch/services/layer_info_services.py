@@ -23,7 +23,8 @@ from digitalarzengine.io.rio_raster import RioRaster
 
 from app.damapql.dch.utils.model_inspector import ModelInspector
 from app.damapql.dch.utils.spatial_analyzer import SpatialAnalyzer
-from settings import APP_BASE_DIR, DEFAULT_EXTENT, MEDIA_DIR
+from app.damapql.dch_settings import DEFAULT_EXTENT
+from settings import MEDIA_DIR, APP_BASE_DIR
 
 
 class LayerInfoService:
