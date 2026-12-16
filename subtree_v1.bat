@@ -33,9 +33,9 @@ REM --------------------------------------------------
 REM Ask: branch name (default main)
 REM --------------------------------------------------
 
-set "REMOTE_BRANCH=main"
-set /p "REMOTE_BRANCH=Branch name [main]: "
-if "%REMOTE_BRANCH%"=="" set "REMOTE_BRANCH=main"
+set "REMOTE_BRANCH=main_v1"
+set /p "REMOTE_BRANCH=Branch name [main_v1]: "
+if "%REMOTE_BRANCH%"=="" set "REMOTE_BRANCH=main_v1"
 
 echo.
 echo Operation:  %ACTION%
