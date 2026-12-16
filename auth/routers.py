@@ -271,7 +271,7 @@ async def get_access_token(
 
     except (ExpiredSignatureError, InvalidTokenError, DecodeError) as exc:
         if invalid_refreshes.record(info.refresh):
-            da_logger.warning("Repeated invalid JWT refresh suppressed for 60 seconds")
+            da_logger.warning("Repeated invalid JWT refresh reached the retry limit")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
