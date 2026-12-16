@@ -4,20 +4,25 @@ import argparse
 import inspect
 import sys
 import traceback
+from typing import Callable, Mapping
 
 from . import COMMANDS
 
 
-def main():
+def run_cli(
+    commands: Mapping[str, Callable],
+    prog: str = "python -m app.damapql.manage",
+    description: str = "Management CLI",
+):
     parser = argparse.ArgumentParser(
-        prog="python -m app.damapql.manage",
-        description="DAMapQL Management CLI",
+        prog=prog,
+        description=description,
     )
 
     parser.add_argument(
         "command",
         nargs="?",
-        choices=sorted(COMMANDS),
+        choices=sorted(commands),
         help="Management command to execute",
     )
 
@@ -27,11 +32,11 @@ def main():
         parser.print_help()
         return
 
-    command = COMMANDS[args.command]
+    command = commands[args.command]
     signature = inspect.signature(command)
 
     command_parser = argparse.ArgumentParser(
-        prog=f"python -m app.damapql.manage {args.command}",
+        prog=f"{prog} {args.command}",
         description=inspect.getdoc(command),
     )
 
@@ -72,6 +77,14 @@ def main():
         print("💥 Execution failed:")
         traceback.print_exc()
         sys.exit(1)
+
+
+def main():
+    run_cli(
+        commands=COMMANDS,
+        prog="python -m app.damapql.manage",
+        description="DAMapQL Management CLI",
+    )
 
 
 if __name__ == "__main__":

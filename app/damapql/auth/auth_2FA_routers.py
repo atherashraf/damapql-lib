@@ -41,6 +41,7 @@ from app.damapql.auth.models import (
     OTPAuthorizationSession,
 )
 from app.damapql.auth.utils import AuthUtils
+from digitalarzengine.utils.loggers import DALogger
 from digitalarzengine.utils.singletons import da_logger
 
 router_2fa = APIRouter(
@@ -346,7 +347,7 @@ def verify_otp(
     with OTPAuthenticator.managed_session(
         app_label="auth"
     ) as session:
-
+        da_logger.debug(f"Application Code {payload.application_code} and Team code {payload.team_code}")
         team = _get_active_team(
             session,
             payload.application_code,

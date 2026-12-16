@@ -21,6 +21,7 @@ python-multipart==0.0.22
 # =========================
 # Geospatial (HIGH LEVEL ONLY)
 # =========================
+openpyxl==3.1.5
 geopandas==1.0.1
 shapely==2.1.2
 networkx==3.2.1

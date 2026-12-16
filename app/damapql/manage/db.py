@@ -257,7 +257,8 @@ def sync_schema(*, app_label: str | None = None, model_name: str | None = None, 
         if not ap:
             raise ValueError(f"App label '{selected_app_label}' not found.")
 
-        importlib.import_module(f'{ap["path"]}.models')
+        models_prefix = f'{ap["path"]}.models'
+        importlib.import_module(models_prefix)
 
         configured_base = ap.get("base")
 
@@ -268,7 +269,21 @@ def sync_schema(*, app_label: str | None = None, model_name: str | None = None, 
         else:
             BaseCls = configured_base
 
-        selected_tables = list(BaseCls.metadata.sorted_tables)
+        app_table_names = {
+            cls.__tablename__
+            for cls in ModelUtils.get_all_subclasses(BaseCls)
+            if hasattr(cls, "__tablename__")
+               and (
+                       cls.__module__ == models_prefix
+                       or cls.__module__.startswith(f"{models_prefix}.")
+               )
+        }
+
+        selected_tables = [
+            t for t in BaseCls.metadata.sorted_tables
+            if t.name in app_table_names
+               or any(fk.column.table.name in app_table_names for fk in t.foreign_keys)
+        ]
 
     # =========================================================
     # Synchronize one model

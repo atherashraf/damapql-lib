@@ -1,5 +1,5 @@
 import sys
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, text, UniqueConstraint
 
 
 class TableSchemaUpdater:
@@ -44,12 +44,24 @@ class TableSchemaUpdater:
         return column.type.compile(dialect=self.engine.dialect)
 
     def server_default_sql(self, column):
-        if not column.server_default:
-            return ""
-        arg = column.server_default.arg
-        if hasattr(arg, "text"):
-            return f"DEFAULT {arg.text}"
-        return f"DEFAULT {str(arg)}"
+        if column.server_default:
+            arg = column.server_default.arg
+            if hasattr(arg, "text"):
+                return f"DEFAULT {arg.text}"
+            return f"DEFAULT {str(arg)}"
+
+        # Fallback for NOT NULL columns that specify a scalar Python default
+        if not column.nullable and column.default is not None:
+            arg = getattr(column.default, "arg", None)
+            if isinstance(arg, bool):
+                return f"DEFAULT {'TRUE' if arg else 'FALSE'}"
+            if isinstance(arg, (int, float)):
+                return f"DEFAULT {arg}"
+            if isinstance(arg, str):
+                escaped = arg.replace("'", "''")
+                return f"DEFAULT '{escaped}'"
+
+        return ""
 
     def column_def_sql(self, column, include_name=False):
         parts = []
@@ -119,12 +131,34 @@ class TableSchemaUpdater:
             conn.execute(text(sql))
         self.log(f"🛠 Updated nullable for {table_name}.{column.name}")
 
+    @staticmethod
+    def _model_single_column_uniques(table_obj) -> set[str]:
+        """
+        Return all column names marked unique either via column.unique=True
+        or via a single-column UniqueConstraint in __table_args__.
+        """
+        unique_cols = {
+            col.name for col in table_obj.columns if getattr(col, "unique", False)
+        }
+        for constraint in table_obj.constraints:
+            if isinstance(constraint, UniqueConstraint):
+                cols = [c.name for c in constraint.columns]
+                if len(cols) == 1:
+                    unique_cols.add(cols[0])
+        return unique_cols
+
     def is_column_unique(self, table_name, column_name):
         self.refresh_inspector()
-        uniques = self.inspector.get_unique_constraints(table_name)
+        # Check single-column unique constraints
+        for uq in self.inspector.get_unique_constraints(table_name):
+            cols = uq.get("column_names", [])
+            if len(cols) == 1 and cols[0] == column_name:
+                return True
 
-        for uq in uniques:
-            if column_name in uq.get("column_names", []):
+        # Also check single-column unique indexes (PostgreSQL often stores unique=True as a unique index)
+        for idx in self.inspector.get_indexes(table_name):
+            cols = idx.get("column_names", [])
+            if idx.get("unique") and len(cols) == 1 and cols[0] == column_name:
                 return True
 
         return False
@@ -141,10 +175,10 @@ class TableSchemaUpdater:
 
     def drop_unique_constraint(self, table_name, column_name):
         self.refresh_inspector()
-        uniques = self.inspector.get_unique_constraints(table_name)
-
-        for uq in uniques:
-            if column_name in uq.get("column_names", []):
+        for uq in self.inspector.get_unique_constraints(table_name):
+            cols = uq.get("column_names", [])
+            # Never drop composite multi-column constraints here
+            if len(cols) == 1 and cols[0] == column_name:
                 constraint_name = uq.get("name")
 
                 if not self.ask_user(f"DROP UNIQUE constraint '{constraint_name}' on '{table_name}.{column_name}'?"):
@@ -152,7 +186,6 @@ class TableSchemaUpdater:
                     return False
 
                 sql = f'ALTER TABLE "{table_name}" DROP CONSTRAINT "{constraint_name}"'
-
                 with self.engine.begin() as conn:
                     conn.execute(text(sql))
 
@@ -215,10 +248,11 @@ class TableSchemaUpdater:
                     self.alter_nullable(table_name, column)
 
         # 3b. UNIQUE CONSTRAINTS
+        model_unique_cols = self._model_single_column_uniques(table_obj)
         for column in table_obj.columns:
             col_name = column.name
 
-            model_unique = getattr(column, "unique", False)
+            model_unique = col_name in model_unique_cols
             db_unique = self.is_column_unique(table_name, col_name)
 
             if model_unique and not db_unique:

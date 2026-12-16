@@ -1,0 +1,9 @@
+
+python -m app.damapql.manage create_dch_databases
+python -m app.damapql.manage sync_schema --app_label auth
+
+python -m app.damapql.manage createsuperuser
+
+python -m app.damapql.manage create_role --name "candidate" --description "Assessment Candidate"
+
+python -m app.damapql.manage create_otp_authenticator --application_code PLRA --code atherashraf --name "PLRA atherashraf Assessment" --permissions "plra:assessment:assignment, plra:assessment:submission"
