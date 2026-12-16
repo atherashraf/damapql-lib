@@ -30,6 +30,7 @@ from app.damapql.settings import ACCESS_TOKEN_EXPIRE_MINUTES
 from app.damapql.utils.adapters.deps import get_sync_session
 from app.damapql.utils.crypto import CryptoUtils
 
+from .refresh_guard import invalid_refreshes
 from .dtypes import UserCreate, UserInfo, UserUpdate
 from .manager.email_manager import EmailUtils
 from .manager.role_manager import UserRoleManager
@@ -232,6 +233,13 @@ def login_core(
 async def get_access_token(
     info: RefreshTokenRequest,
 ) -> TokenResponse:
+    retry_after = invalid_refreshes.retry_after(info.refresh)
+    if retry_after:
+        raise HTTPException(
+            status_code=429,
+            detail="Repeated invalid refresh. Sign in again.",
+            headers={"Retry-After": str(retry_after)},
+        )
     try:
         payload = AuthUtils.decode_token(
             info.refresh,
@@ -262,7 +270,8 @@ async def get_access_token(
         )
 
     except (ExpiredSignatureError, InvalidTokenError, DecodeError) as exc:
-        da_logger.warning("Invalid refresh token received.")
+        if invalid_refreshes.record(info.refresh):
+            da_logger.warning("Repeated invalid JWT refresh suppressed for 60 seconds")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",

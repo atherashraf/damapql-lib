@@ -1,0 +1,32 @@
+"""Bound retries for a single rejected JWT without penalizing users behind a shared IP."""
+from collections import OrderedDict
+from hashlib import sha256
+from math import ceil
+from time import monotonic
+
+
+class InvalidRefreshes:
+    # Called synchronously on each worker's event loop. Never store raw credentials.
+    def __init__(self, clock=monotonic, capacity=4096):
+        self.clock = clock
+        self.capacity = capacity
+        self.entries = OrderedDict()
+
+    def retry_after(self, token: str) -> int:
+        key = sha256(token.encode()).digest()
+        count, deadline = self.entries.get(key, (0, 0))
+        return max(0, ceil(deadline - self.clock())) if count >= 5 else 0
+
+    def record(self, token: str) -> bool:
+        key = sha256(token.encode()).digest()
+        now = self.clock()
+        count, deadline = self.entries.pop(key, (0, 0))
+        if now >= deadline:
+            count, deadline = 0, now + 60
+        self.entries[key] = (count + 1, deadline)
+        if len(self.entries) > self.capacity:
+            self.entries.popitem(last=False)
+        return count == 4
+
+
+invalid_refreshes = InvalidRefreshes()
