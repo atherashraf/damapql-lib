@@ -702,3 +702,9 @@ class DCHUtils:
 
         return native_ext, ext_3857
 
+    @staticmethod
+    def safe_filename(filename: str, alternate_name: str="dch_file") -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", filename or "attachment")
+        cleaned = cleaned.lstrip(".")  # no hidden files, no leading dots
+        cleaned = cleaned[:120] or alternate_name
+        return cleaned
