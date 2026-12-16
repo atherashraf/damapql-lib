@@ -11,11 +11,11 @@ from fastapi import FastAPI
 
 from app.damapql.application import create_damapql_app
 from app.damapql.auth.routers import auth_router
-from app.damapql.config_registry import boundary_config_router
+from app.damapql.config_registry import boundary_config_router, config_registry_router
 from app.damapql.dch.admin_setup import create_dch_admin
 from app.damapql.dch.routers import dch_router
 from app.damapql.dch.routers.temp_layer_router import dch_temp_router
-from app.damapql.settings import (DCH_DB_KEY, DCH_SECRET_KEY, )
+from app.damapql.dch_settings import (DCH_DB_KEY, DCH_SECRET_KEY, )
 
 AppExtension = Callable[[FastAPI], None]
 
@@ -123,12 +123,14 @@ def configure_core_routers(app: FastAPI) -> None:
     app.include_router(router_2fa, prefix="/auth")
     app.include_router(boundary_config_router,prefix="")
     app.include_router(dch_temp_router, prefix="",)
+    app.include_router(config_registry_router, prefix="")
 
 
 def create_app(port, title, description) -> FastAPI:
-    from settings import (SECRET_KEY, ALLOWED_ORIGINS, MEDIA_DIR, IS_LOCAL, DAMAPQL_APP_EXTENSIONS, )
+    from app.damapql.dch_settings import (DCH_SECRET_KEY, ALLOWED_ORIGINS,  IS_LOCAL,  )
+    from settings import (MEDIA_DIR, DAMAPQL_APP_EXTENSIONS,)
 
-    app = create_damapql_app(title=title, description=description, version="0.1.0", secret_key=SECRET_KEY,
+    app = create_damapql_app(title=title, description=description, version="0.1.0", secret_key=DCH_SECRET_KEY,
         allowed_origins=ALLOWED_ORIGINS, media_dir=MEDIA_DIR, is_local=IS_LOCAL, root_path="/api", )
 
     # 🌟 1. Load all application ORM models upfront to populate SQLAlchemy's registry

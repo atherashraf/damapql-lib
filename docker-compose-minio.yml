@@ -213,7 +213,9 @@
 # - Maintain regular, independently verified backups.
 # - Pin the image version and review security updates.
 # - Review licensing and registry access before redeployment.
-#
+#important
+# add in env
+#      MINIO_DATA_DIR=/var/lib/minio/data
 # ==============================================================================
 # END OF CONFIGURATION NOTES
 # ==============================================================================
@@ -232,9 +234,10 @@ services:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?Set MINIO_ACCESS_KEY}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY}
 
+#    volumes:
+#      - /home/idss/idss_be/minio_data:/data
     volumes:
-      - /home/idss/idss_be/minio_data:/data
-
+      - ${MINIO_DATA_DIR:-/var/lib/minio/data}:/data
     command:
       - server
       - /data

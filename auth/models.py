@@ -10,14 +10,27 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload, va
 from app.damapql.auth.dtypes import ProfileType, UserInfo
 from app.damapql.utils.adapters.db import DBBase
 
-user_role_association = db.Table("auth_user_role", DBBase.metadata,
-    db.Column("user_id", db.ForeignKey("auth_user.id"), primary_key=True),
-    db.Column("role_id", db.ForeignKey("auth_role.id"), primary_key=True), )
+user_role_association = db.Table(
+    "auth_user_role",
+    DBBase.metadata,
+    db.Column(
+        "user_id",
+        db.ForeignKey("auth_user.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    db.Column(
+        "role_id",
+        db.ForeignKey("auth_role.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+)
 
 
 class Organization(DBBase):
     __tablename__ = "auth_organization"
-    __table_args__ = (db.UniqueConstraint("dist_id", name="uq_auth_organization_dist_id"),)
+    __table_args__ = (
+        db.UniqueConstraint("dist_id", name="uq_auth_organization_dist_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(db.String(150), unique=True, nullable=False, index=True)
@@ -28,10 +41,17 @@ class Organization(DBBase):
     dist_id: Mapped[Optional[int]] = mapped_column(db.Integer, nullable=True, index=True)
     dist_name: Mapped[Optional[str]] = mapped_column(db.String(150), nullable=True)
 
-    departments: Mapped[List["Department"]] = relationship("Department", back_populates="organization",
-        lazy="selectin", )
+    departments: Mapped[List["Department"]] = relationship(
+        "Department",
+        back_populates="organization",
+        lazy="selectin",
+    )
 
-    profiles: Mapped[List["Profile"]] = relationship("Profile", back_populates="organization", lazy="selectin", )
+    profiles: Mapped[List["Profile"]] = relationship(
+        "Profile",
+        back_populates="organization",
+        lazy="selectin",
+    )
 
     def __repr__(self):
         return f"<Organization(name={self.name})>"
@@ -54,23 +74,36 @@ class Organization(DBBase):
 
 class Department(DBBase):
     __tablename__ = "auth_department"
-    __table_args__ = (db.UniqueConstraint("organization_id", "name", name="uq_department_org_name"),
-                      db.UniqueConstraint("subdiv_id", name="uq_auth_department_subdiv_id"),)
+    __table_args__ = (
+        db.UniqueConstraint("organization_id", "name", name="uq_department_org_name"),
+        db.UniqueConstraint("subdiv_id", name="uq_auth_department_subdiv_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(db.String(100), nullable=False, index=True)
     description: Mapped[Optional[str]] = mapped_column(db.String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(db.Boolean, default=True)
 
-    organization_id: Mapped[int] = mapped_column(db.ForeignKey("auth_organization.id"), nullable=False, )
+    organization_id: Mapped[int] = mapped_column(
+        db.ForeignKey("auth_organization.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
 
     # external subdivision reference
     subdiv_id: Mapped[Optional[int]] = mapped_column(db.Integer, nullable=True, index=True)
     subdiv_name: Mapped[Optional[str]] = mapped_column(db.String(150), nullable=True)
 
-    organization: Mapped["Organization"] = relationship("Organization", back_populates="departments", lazy="selectin", )
+    organization: Mapped["Organization"] = relationship(
+        "Organization",
+        back_populates="departments",
+        lazy="selectin",
+    )
 
-    profiles: Mapped[List["Profile"]] = relationship("Profile", back_populates="department", lazy="selectin", )
+    profiles: Mapped[List["Profile"]] = relationship(
+        "Profile",
+        back_populates="department",
+        lazy="selectin",
+    )
 
     @validates("name")
     def normalize_name(self, key, value):
@@ -92,17 +125,33 @@ class Profile(DBBase):
     email: Mapped[str] = mapped_column(db.String(255), nullable=False, unique=True, index=True)
     contact: Mapped[Optional[str]] = mapped_column(db.String(50), nullable=True)
 
-    organization_id: Mapped[Optional[int]] = mapped_column(db.ForeignKey("auth_organization.id"), nullable=True, )
+    organization_id: Mapped[Optional[int]] = mapped_column(
+        db.ForeignKey("auth_organization.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
-    department_id: Mapped[Optional[int]] = mapped_column(db.ForeignKey("auth_department.id"), nullable=True, )
+    department_id: Mapped[Optional[int]] = mapped_column(
+        db.ForeignKey("auth_department.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
-    user: Mapped[Optional["User"]] = relationship("User", back_populates="profile", uselist=False, )
+    user: Mapped[Optional["User"]] = relationship(
+        "User",
+        back_populates="profile",
+        uselist=False,
+    )
 
-    organization: Mapped[Optional["Organization"]] = relationship("Organization", back_populates="profiles",
-        lazy="selectin", )
+    organization: Mapped[Optional["Organization"]] = relationship(
+        "Organization",
+        back_populates="profiles",
+        lazy="selectin",
+    )
 
-    department: Mapped[Optional["Department"]] = relationship("Department", back_populates="profiles",
-        lazy="selectin", )
+    department: Mapped[Optional["Department"]] = relationship(
+        "Department",
+        back_populates="profiles",
+        lazy="selectin",
+    )
 
     designation: Mapped[Optional[str]] = mapped_column(db.String(150), nullable=True)
 
@@ -112,19 +161,27 @@ class Profile(DBBase):
         return f"<Profile(name={self.name}, email={self.email})>"
 
     def to_object(self) -> ProfileType:
-        return ProfileType(id=self.id, name=self.name, email=self.email, contact=self.contact,
-            organization_id=self.organization_id, organization=self.organization.name if self.organization else None,
-            department_id=self.department_id, department=self.department.name if self.department else None,
-            dist_id=self.organization.dist_id if self.organization else None,
-            dist_name=self.organization.dist_name if self.organization else None,
-            subdiv_id=self.department.subdiv_id if self.department else None,
-            subdiv_name=self.department.subdiv_name if self.department else None, )
+        return ProfileType(
+            id=self.id,
+            name=self.name,
+            email=self.email,
+            contact=self.contact,
+            organization_id=self.organization_id,
+            organization=self.organization.name if self.organization else None,
+            department_id=self.department_id,
+            department=self.department.name if self.department else None,
+
+        )
 
     @classmethod
     def get_by_email(cls, email: str) -> Optional[ProfileType]:
         with cls.managed_session() as session:
-            result = (session.query(cls).options(selectinload(cls.organization), selectinload(cls.department), ).filter(
-                cls.email == email).first())
+            result = (
+                session.query(cls)
+                .options(selectinload(cls.organization), selectinload(cls.department))
+                .filter(cls.email == email)
+                .first()
+            )
             return result.to_object() if result else None
 
     @validates("email")
@@ -140,8 +197,12 @@ class Role(DBBase):
     description: Mapped[Optional[str]] = mapped_column(db.String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(db.Boolean, default=True)
 
-    users: Mapped[List["User"]] = relationship("User", secondary=user_role_association, back_populates="roles",
-        lazy="selectin", )
+    users: Mapped[List["User"]] = relationship(
+        "User",
+        secondary=user_role_association,
+        back_populates="roles",
+        lazy="selectin",
+    )
 
     @validates("name")
     def normalize_name(self, key, value):
@@ -164,7 +225,11 @@ class User(DBBase):
     username: Mapped[str] = mapped_column(db.String(150), unique=True, nullable=False, index=True)
     password: Mapped[str] = mapped_column(db.String(255), nullable=False)
 
-    profile_id: Mapped[Optional[int]] = mapped_column(db.ForeignKey("auth_profile.id"), unique=True, nullable=True, )
+    profile_id: Mapped[Optional[int]] = mapped_column(
+        db.ForeignKey("auth_profile.id", ondelete="SET NULL"),
+        unique=True,
+        nullable=True,
+    )
 
     is_superuser: Mapped[bool] = mapped_column(db.Boolean, default=False)
     is_staff: Mapped[bool] = mapped_column(db.Boolean, default=False)
@@ -174,11 +239,19 @@ class User(DBBase):
     last_login: Mapped[Optional[datetime]] = mapped_column(db.DateTime, nullable=True)
     date_joined: Mapped[datetime] = mapped_column(db.DateTime, nullable=False, default=datetime.utcnow)
 
-    roles: Mapped[List[Role]] = relationship("Role", secondary=user_role_association, back_populates="users",
-        lazy="selectin", )
+    roles: Mapped[List[Role]] = relationship(
+        "Role",
+        secondary=user_role_association,
+        back_populates="users",
+        lazy="selectin",
+    )
 
-    profile: Mapped[Optional[Profile]] = relationship("Profile", back_populates="user", uselist=False,
-        lazy="selectin", )
+    profile: Mapped[Optional[Profile]] = relationship(
+        "Profile",
+        back_populates="user",
+        uselist=False,
+        lazy="selectin",
+    )
 
     __pydantic__ = UserInfo
 
@@ -199,17 +272,21 @@ class User(DBBase):
         organization = self.organization
         department = self.department
 
-        return UserInfo(id=self.id, username=self.username, is_superuser=self.is_superuser, is_staff=self.is_staff,
-            is_active=self.is_active, is_verified=self.is_verified,
+        return UserInfo(
+            id=self.id,
+            username=self.username,
+            is_superuser=self.is_superuser,
+            is_staff=self.is_staff,
+            is_active=self.is_active,
+            is_verified=self.is_verified,
             roles=[role.name for role in self.roles] if self.roles else [],
             organization=(organization.name if organization else None),
             department=(department.name if department else None),
-            dist_id=(organization.dist_id if organization else None),
-            dist_name=(organization.dist_name if organization else None),
-            subdiv_id=(department.subdiv_id if department else None),
-            subdiv_name=(department.subdiv_name if department else None), name=(profile.name if profile else None),
-            email=(profile.email if profile else None), contact=(profile.contact if profile else None),
-            designation=(profile.designation if profile else None), )
+            name=(profile.name if profile else None),
+            email=(profile.email if profile else None),
+            contact=(profile.contact if profile else None),
+            designation=(profile.designation if profile else None),
+        )
 
     def has_role(self, role_name: str) -> bool:
         normalized_role = role_name.strip().lower()
@@ -223,38 +300,59 @@ class User(DBBase):
     @classmethod
     def get_by_profile_id(cls, profile_id: int) -> Optional[UserInfo]:
         with cls.managed_session() as session:
-            result = (session.query(cls).options(selectinload(cls.roles),
-                selectinload(cls.profile).selectinload(Profile.organization),
-                selectinload(cls.profile).selectinload(Profile.department), ).filter(
-                cls.profile_id == profile_id).first())
+            result = (
+                session.query(cls)
+                .options(
+                    selectinload(cls.roles),
+                    selectinload(cls.profile).selectinload(Profile.organization),
+                    selectinload(cls.profile).selectinload(Profile.department),
+                )
+                .filter(cls.profile_id == profile_id)
+                .first()
+            )
             return result.to_object() if result else None
 
     @classmethod
     def get_user(cls, username: str) -> Optional["User"]:
         with cls.managed_session() as session:
-            user = (session.query(cls).options(selectinload(cls.roles),
-                selectinload(cls.profile).selectinload(Profile.organization),
-                selectinload(cls.profile).selectinload(Profile.department), ).filter(cls.username == username).first())
+            user = (
+                session.query(cls)
+                .options(
+                    selectinload(cls.roles),
+                    selectinload(cls.profile).selectinload(Profile.organization),
+                    selectinload(cls.profile).selectinload(Profile.department),
+                )
+                .filter(cls.username == username)
+                .first()
+            )
             return user
 
     @classmethod
-    def get_user_info(cls, username: str, ) -> Optional[UserInfo]:
+    def get_user_info(cls, username: str) -> Optional[UserInfo]:
         with cls.managed_session() as session:
-            user = (session.query(cls).options(selectinload(cls.roles),
-                selectinload(cls.profile).selectinload(Profile.organization),
-                selectinload(cls.profile).selectinload(Profile.department), ).filter(cls.username == username).first())
-
+            user = (
+                session.query(cls)
+                .options(
+                    selectinload(cls.roles),
+                    selectinload(cls.profile).selectinload(Profile.organization),
+                    selectinload(cls.profile).selectinload(Profile.department),
+                )
+                .filter(cls.username == username)
+                .first()
+            )
             return user.to_object() if user else None
 
     @classmethod
     def get_user_department(cls, username: str) -> Optional[str]:
         with cls.managed_session() as session:
-            user = (session.query(cls).options(selectinload(cls.profile).selectinload(Profile.department)).filter(
-                cls.username == username).first())
-
+            user = (
+                session.query(cls)
+                .options(selectinload(cls.profile).selectinload(Profile.department))
+                .filter(cls.username == username)
+                .first()
+            )
             if not user or not user.profile or not user.profile.department:
                 return None
-
             return user.profile.department.name
 
     @classmethod
@@ -295,11 +393,14 @@ class User(DBBase):
     @classmethod
     def get_user_roles(cls, username: str) -> List[str]:
         with cls.managed_session() as session:
-            user = (session.query(cls).options(selectinload(cls.roles)).filter(cls.username == username).first())
-
+            user = (
+                session.query(cls)
+                .options(selectinload(cls.roles))
+                .filter(cls.username == username)
+                .first()
+            )
             if not user:
                 return []
-
             return [role.name for role in user.roles]
 
 
@@ -317,7 +418,13 @@ def as_utc(value: datetime) -> datetime:
 
 class OTPAuthenticator(DBBase):
     __tablename__ = "otp_authenticators"
-    __table_args__ = (db.UniqueConstraint("application_code", "code", name="uq_otp_authenticator_application_code"),)
+    __table_args__ = (
+        db.UniqueConstraint(
+            "application_code",
+            "code",
+            name="uq_otp_authenticator_application_code",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(db.Integer, primary_key=True, autoincrement=True)
     application_code: Mapped[str] = mapped_column(db.String(32), nullable=False)
@@ -329,30 +436,46 @@ class OTPAuthenticator(DBBase):
     verified_at: Mapped[Optional[datetime]] = mapped_column(db.DateTime(timezone=True), nullable=True)
     suspended_at: Mapped[Optional[datetime]] = mapped_column(db.DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False, default=utc_now)
-    updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False, default=utc_now,
-                                                 onupdate=utc_now)
-    sessions: Mapped[list["OTPAuthorizationSession"]] = relationship("OTPAuthorizationSession",
-        back_populates="authenticator", lazy="raise", passive_deletes=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+    sessions: Mapped[list["OTPAuthorizationSession"]] = relationship(
+        "OTPAuthorizationSession",
+        back_populates="authenticator",
+        lazy="raise",
+        passive_deletes=True,
+    )
 
     @property
     def is_active(self) -> bool:
         return self.verified_at is not None and self.suspended_at is None
 
     def __repr__(self) -> str:
-        return f"<OTPAuthenticator(id={self.id}, application_code={self.application_code!r}, code={self.code!r}, active={self.is_active})>"
+        return (
+            f"<OTPAuthenticator(id={self.id}, application_code={self.application_code!r}, "
+            f"code={self.code!r}, active={self.is_active})>"
+        )
 
 
 class OTPAuthorizationSession(DBBase):
     __tablename__ = "otp_authorization_sessions"
-    __table_args__ = (db.Index("ix_otp_session_authenticator_revoked_at", "authenticator_id", "revoked_at"),
-                      db.Index("ix_otp_session_user_form", "user_id", "form_code"),
-                      db.Index("ix_otp_session_expires_at", "expires_at"),)
+    __table_args__ = (
+        db.Index("ix_otp_session_authenticator_revoked_at", "authenticator_id", "revoked_at"),
+        db.Index("ix_otp_session_user_form", "user_id", "form_code"),
+        db.Index("ix_otp_session_expires_at", "expires_at"),
+    )
 
     IDLE_TIMEOUT = timedelta(minutes=30)
 
     id: Mapped[str] = mapped_column(db.String(64), primary_key=True, default=lambda: uuid4().hex)
-    authenticator_id: Mapped[int] = mapped_column(db.Integer,
-        db.ForeignKey("otp_authenticators.id", ondelete="CASCADE"), nullable=False)
+    authenticator_id: Mapped[int] = mapped_column(
+        db.Integer,
+        db.ForeignKey("otp_authenticators.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     user_id: Mapped[int] = mapped_column(db.Integer, nullable=False, index=True)
     form_code: Mapped[str] = mapped_column(db.String(100), nullable=False)
     token_hash: Mapped[str] = mapped_column(db.String(64), nullable=False, unique=True)
@@ -361,13 +484,19 @@ class OTPAuthorizationSession(DBBase):
     last_activity_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False, default=utc_now)
     expires_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(db.DateTime(timezone=True), nullable=True)
-    authenticator: Mapped["OTPAuthenticator"] = relationship("OTPAuthenticator", back_populates="sessions",
-        lazy="raise")
+    authenticator: Mapped["OTPAuthenticator"] = relationship(
+        "OTPAuthenticator",
+        back_populates="sessions",
+        lazy="raise",
+    )
 
     def is_valid(self, now: Optional[datetime] = None, idle_timeout_seconds: int = 1800) -> bool:
         now = as_utc(now or utc_now())
-        return (self.revoked_at is None and now < as_utc(self.expires_at) and now - as_utc(
-            self.last_activity_at) < timedelta(seconds=idle_timeout_seconds))
+        return (
+            self.revoked_at is None
+            and now < as_utc(self.expires_at)
+            and now - as_utc(self.last_activity_at) < timedelta(seconds=idle_timeout_seconds)
+        )
 
     @property
     def is_active(self) -> bool:
@@ -391,4 +520,7 @@ class OTPAuthorizationSession(DBBase):
         self.last_activity_at = utc_now()
 
     def __repr__(self) -> str:
-        return f"<OTPAuthorizationSession(id={self.id!r}, user_id={self.user_id}, form_code={self.form_code!r}, active={self.is_active})>"
+        return (
+            f"<OTPAuthorizationSession(id={self.id!r}, user_id={self.user_id}, "
+            f"form_code={self.form_code!r}, active={self.is_active})>"
+        )

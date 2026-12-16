@@ -81,7 +81,7 @@ class GeometryData(BaseModel):
 # -------------------------------------------------------
 class Feature(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-
+    id: str | int | None = None
     type: Literal["Feature"] = "Feature"
     geometry: GeometryData
     properties: dict[str, Any] = Field(default_factory=dict)
@@ -99,11 +99,16 @@ class Feature(BaseModel):
         return self.geometry.to_shapely()
 
     def to_feature_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "type": self.type,
             "geometry": self.geometry.to_dict(),
             "properties": self.properties or {},
         }
+
+        if self.id is not None:
+            result["id"] = self.id
+
+        return result
 
     def to_gdf(self, crs: Any | None = None) -> GeoDataFrame:
         crs_norm = normalize_to_epsg(crs, ALLOWED_EPSG) if crs else None
@@ -224,23 +229,72 @@ class GeoJSON(BaseModel):
     # BUILDERS
     # -------------------------------------------------------
     @classmethod
-    def from_gdf(cls, gdf: GeoDataFrame) -> "GeoJSON":
-        # features = []
-        #
-        # for _, row in gdf.iterrows():
-        #     geom = row.geometry
-        #     if geom is None or geom.is_empty:
-        #         continue
-        #
-        #     props = row.drop(labels=["geometry"]).to_dict()
-        #     features.append(Feature.from_shapely(geom, props))
-        crs_val = None
-        if gdf.crs:
-            epsg = gdf.crs.to_epsg()
-            if epsg:
-                crs_val = f"EPSG:{epsg}"
+    def from_gdf(
+            cls,
+            gdf: GeoDataFrame,
+            *,
+            feature_id_field: str | None = None,
+    ) -> "GeoJSON":
+        """
+        Build GeoJSON from a GeoDataFrame.
 
-        return cls(**gdf.__geo_interface__, crs=crs_val)
+        Optionally use a permanent attribute as the
+        GeoJSON feature identifier.
+        """
+
+        crs_val = None
+
+        if gdf.crs is not None:
+            crs_val = normalize_to_epsg(
+                gdf.crs,
+                ALLOWED_EPSG,
+            )
+
+        if feature_id_field is not None:
+
+            if feature_id_field not in gdf.columns:
+                raise ValueError(
+                    f"Feature ID field '{feature_id_field}' not found."
+                )
+
+            if gdf[feature_id_field].isna().any():
+                raise ValueError(
+                    "Null feature identifiers found."
+                )
+
+            gdf = gdf.copy()
+
+            gdf[feature_id_field] = (
+                gdf[feature_id_field].astype(str)
+            )
+
+            if gdf[feature_id_field].str.strip().eq("").any():
+                raise ValueError(
+                    "Empty feature identifiers found."
+                )
+
+            if not gdf[feature_id_field].is_unique:
+                raise ValueError(
+                    "Duplicate feature identifiers found."
+                )
+
+        payload = json.loads(
+            gdf.to_json(
+                na="null",
+                drop_id=True,
+            )
+        )
+
+        payload["crs"] = crs_val
+
+        if feature_id_field is not None:
+
+            for feature in payload["features"]:
+                feature["id"] = feature["properties"][
+                    feature_id_field
+                ]
+
+        return cls.model_validate(payload)
 
     # -------------------------------------------------------
     # UTILITIES

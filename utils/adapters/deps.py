@@ -45,14 +45,16 @@ from digitalarzengine.io.managers.minio_manager import MinioManager
 from digitalarzengine.io.managers.stac_manager import STACManager
 from digitalarzengine.utils.singletons import da_logger
 
-from app.damapql.settings import (
+from app.damapql.dch_settings import (
     DCH_APPS,
     DCH_DB_KEY,
     IS_LOCAL,
-    MINIO_ACCESS_KEY,
+    DCH_DATABASES,
     MINIO_ENDPOINT,
+    MINIO_ACCESS_KEY,
     MINIO_SECRET_KEY,
-    MINIO_SECURE, DCH_DATABASES, MINIO_BUCKET_NAME,
+    MINIO_SECURE,
+    MINIO_BUCKET_NAME,
 )
 from app.damapql.utils.crypto import CryptoUtils
 from settings import DATABASES

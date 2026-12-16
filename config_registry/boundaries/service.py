@@ -164,3 +164,88 @@ class BoundaryHierarchyService:
         except Exception as e:
             da_logger.exception(f"Failed to fetch boundary WKT for {layer_name} (ID: {spatial_id}): {e}")
             return None
+
+    @staticmethod
+    def locate_by_point(
+            mode_key: str,
+            x: float,
+            y: float,
+            srid: int = 4326,
+            current_user: Optional[UserInfo] = None,
+    ) -> dict[str, dict[str, Any]]:
+        """
+        Resolve a point (x, y) in `srid` (default EPSG:4326) to matching boundary
+        records across each level of `mode_key`. Returns a dict keyed by
+        lowercase level name (e.g. 'division', 'district', 'tehsil', 'mouza').
+        """
+        modes = {m.mode_key: m for m in BoundaryHierarchyService.get_modes()}
+        if mode_key not in modes:
+            raise HTTPException(status_code=400, detail=f"Mode '{mode_key}' is not registered")
+
+        mode_cfg = modes[mode_key]
+        resolved: dict[str, dict[str, Any]] = {}
+
+        for lvl_cfg in sorted(mode_cfg.levels, key=lambda l: l.level):
+            target_db_key = lvl_cfg.db_key or mode_cfg.db_key
+            if not target_db_key:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"No database connection found for mode_key: {mode_key}",
+                )
+
+            schema = DBQuery.safe_ident(lvl_cfg.schema_name or "public")
+            table = DBQuery.safe_ident(lvl_cfg.table_name)
+            full_table = f"{schema}.{table}"
+
+            pk_col = DBQuery.safe_ident(lvl_cfg.pk_col or "id")
+            label_col = DBQuery.safe_ident(lvl_cfg.label_col or "name")
+            geom_col = DBQuery.safe_ident(getattr(lvl_cfg, "geom_col", None) or "geom")
+
+            point_expr = (
+                f"ST_Transform(ST_SetSRID(ST_Point(:x, :y), :srid), ST_SRID({geom_col}))"
+            )
+            where_clauses: list[str] = [
+                f"{geom_col} IS NOT NULL",
+                f"ST_Intersects({geom_col}, {point_expr})",
+            ]
+            params: dict[str, Any] = {"x": x, "y": y, "srid": srid}
+
+            if lvl_cfg.where_clause:
+                where_clauses.append(lvl_cfg.where_clause)
+
+            if current_user and not current_user.is_superuser:
+                from app.damapql.config_registry import UserAOIService
+                aoi_wkt = UserAOIService.get_wkt(current_user)
+                if aoi_wkt:
+                    transformed_aoi = (
+                        f"ST_Transform(ST_GeomFromText(:user_aoi_wkt, 3857), ST_SRID({geom_col}))"
+                    )
+                    overlap_clause = (
+                        f"ST_Intersects({geom_col}, {transformed_aoi}) AND ("
+                        f"  (ST_Area(ST_Intersection({geom_col}, {transformed_aoi})) / NULLIF(ST_Area({geom_col}), 0)) >= 0.50 "
+                        f"  OR "
+                        f"  (ST_Area(ST_Intersection({geom_col}, {transformed_aoi})) / NULLIF(ST_Area({transformed_aoi}), 0)) >= 0.50"
+                        f")"
+                    )
+                    where_clauses.append(overlap_clause)
+                    params["user_aoi_wkt"] = aoi_wkt
+
+            sql = text(
+                f"SELECT {pk_col} AS key, {label_col} AS label "
+                f"FROM {full_table} "
+                f"WHERE {' AND '.join(where_clauses)} "
+                f"LIMIT 1"
+            )
+
+            engine = DBBase.get_engine(db_key=target_db_key)
+            with Session(engine) as session:
+                row = session.execute(sql, params).mappings().first()
+
+            if row:
+                resolved[lvl_cfg.name.lower()] = {
+                    "level": lvl_cfg.level,
+                    "key": row["key"],
+                    "label": str(row["label"]),
+                }
+
+        return resolved

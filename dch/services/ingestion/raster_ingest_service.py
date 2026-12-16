@@ -33,7 +33,8 @@ from app.damapql.dch.services.ingestion.staging_storage import (
 )
 from app.damapql.dch.services.layer_info_services import LayerInfoService
 from app.damapql.dch.utils.dch_utils import DCHUtils
-from app.damapql.settings import MEDIA_BASE, MINIO_BUCKET_NAME
+from app.damapql.dch_settings import  MINIO_BUCKET_NAME
+from settings import MEDIA_DIR
 
 
 # =============================================================================
@@ -207,7 +208,7 @@ class RasterIngestService:
     def build_file_accessibility_params(local_path: str) -> FileAccessibilityParams:
         """Constructs file accessibility metadata, checking relativity to MEDIA_BASE."""
         local_path = os.path.abspath(local_path)
-        media_base_abs = os.path.abspath(MEDIA_BASE)
+        media_base_abs = os.path.abspath(MEDIA_DIR)
 
         try:
             common_path = os.path.commonpath([media_base_abs, local_path])
@@ -433,7 +434,7 @@ class RasterIngestService:
 
             # 4B. Local Media Storage (identical relative layout under MEDIA_BASE)
             else:
-                stored_file_path = os.path.join(MEDIA_BASE, *relative_key.split("/"))
+                stored_file_path = os.path.join(MEDIA_DIR, *relative_key.split("/"))
                 os.makedirs(os.path.dirname(stored_file_path), exist_ok=True)
                 shutil.copy2(cog_local_path, stored_file_path)
 
@@ -605,7 +606,7 @@ class RasterIngestService:
 
             # 4B. Local Media Storage (identical relative layout under MEDIA_BASE)
             else:
-                stored_file_path = os.path.join(MEDIA_BASE, *relative_key.split("/"))
+                stored_file_path = os.path.join(MEDIA_DIR, *relative_key.split("/"))
                 os.makedirs(os.path.dirname(stored_file_path), exist_ok=True)
 
                 if os.path.abspath(cog_path) != os.path.abspath(stored_file_path):

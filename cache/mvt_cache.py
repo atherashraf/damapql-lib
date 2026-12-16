@@ -109,6 +109,9 @@ class MVTCache:
             RedisState.mark_unavailable()
             da_logger.exception(f"[RedisLockReleaseError] key={lock_key}: {err}")
 
+    def clear_layer_cache(self, layer_uuid: str) -> int:
+        return self.clear_cache(layer_uuid)
+
     def clear_cache(self, layer_uuid: str | None = None) -> int:
         if layer_uuid:
             patterns = (f"{REDIS_NAMESPACE}:mvt:{layer_uuid}:*", f"{REDIS_NAMESPACE}:lock:mvt:{layer_uuid}:*",)

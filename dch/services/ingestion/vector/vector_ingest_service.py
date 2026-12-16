@@ -26,7 +26,7 @@ from app.damapql.dch.services.ingestion.vector.geopackage_engine import GeoPacka
 from app.damapql.dch.services.ingestion.vector.geoparquet_engine import GeoParquetVectorEngine
 from app.damapql.dch.services.ingestion.vector.postgis_engine import PostgisVectorEngine
 from app.damapql.dch.utils.dch_utils import DCHUtils
-from app.damapql.settings import MINIO_BUCKET_NAME
+from app.damapql.dch_settings import MINIO_BUCKET_NAME
 
 BUFFER_SIZE = 1024 * 1024  # 1 MB chunk buffer
 

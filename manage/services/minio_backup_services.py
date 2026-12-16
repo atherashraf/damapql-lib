@@ -1,3 +1,4 @@
+#app.damapql.manage.services.minio_backup_services
 """Manifest-based MinIO backup/restore with ZIP archive support."""
 from __future__ import annotations
 

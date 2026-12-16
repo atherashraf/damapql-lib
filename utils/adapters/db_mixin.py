@@ -20,7 +20,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Query, Session
 from geoalchemy2 import Geometry, WKBElement
 from geoalchemy2.shape import to_shape
 
-from app.damapql.settings import DCH_DATABASES, DCH_DB_KEY
+from app.damapql.dch_settings import DCH_DATABASES, DCH_DB_KEY
 from app.damapql.utils.adapters.deps import (
     _sync_session_factories,
     get_sync_engine_instance,
@@ -200,7 +200,7 @@ class ModelHelpersMixin:
                 app_label = getattr(cls._Meta, "app_label")
             else:
                 app_label = cls.__module__.split(".")[-2]
-                if app_label == "models":
+                if app_label in ("models", "config"):
                     app_label = cls.__module__.split(".")[-3]
 
         return DA_APPS.get(app_label, {}).get("db_key") or None

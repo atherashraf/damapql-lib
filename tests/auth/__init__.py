@@ -1,0 +1,1 @@
+# python -m pytest app/damapql/tests/auth/ -v -s

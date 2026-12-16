@@ -319,7 +319,7 @@ class WASABoundaryHierarchy(BaseBoundaryHierarchy):
                 ],
             ),
             BoundaryModeConfig(
-                mode_key="province",
+                mode_key="unrestricted",
                 label="Administrative Boundaries",
                 levels=[
                     BoundaryLevelConfig(level=1, name="district", label="District", table_name="district"),

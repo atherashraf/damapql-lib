@@ -208,3 +208,5 @@ When `create_app()` executes at startup:
 2. The bootstrap loader dynamically imports and executes `configure_geocad_extension`.
 3. The GeoCad QC workflow is registered in memory.
 4. The frontend `@damap` workflow actions panel queries `/api/config/workflows/instance/{task_id}/allowed_actions/` and immediately receives the allowed buttons (e.g., Download, Submit, Accept, Reject) matching the user's role and current task status.
+
+

@@ -18,7 +18,7 @@ class BoundaryLevelConfig(BaseModel):
 
 
 class BoundaryModeConfig(BaseModel):
-    mode_key: str = Field(..., description="Mode identifier e.g. 'wasa', 'province'")
+    mode_key: str = Field(..., description="Mode identifier e.g. 'wasa', 'unrestricted'")
     label: str = Field(..., description="Mode display label")
     db_key: Optional[str] = Field(default=None, description="Default DB key for this mode")
     levels: List[BoundaryLevelConfig]

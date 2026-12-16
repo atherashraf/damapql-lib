@@ -1,4 +1,6 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
+
 
 from app.damapql.auth.utils import AuthUtils
 from main import app
@@ -26,7 +28,7 @@ def _fake_user(**overrides):
     return UserInfo(**data)
 
 
-def test_create_user_forbidden_for_non_admin(client):
+def test_create_user_forbidden_for_non_admin(client, monkeypatch):
     def override_user():
         return UserInfo(
             id=10,
@@ -43,7 +45,7 @@ def test_create_user_forbidden_for_non_admin(client):
             contact=None,
         )
 
-    app.dependency_overrides[AuthUtils.get_current_user] = override_user
+    monkeypatch.setitem(app.dependency_overrides, AuthUtils.get_current_user, override_user)
 
     response = client.post(
         "/auth/create_user",
@@ -59,7 +61,7 @@ def test_create_user_forbidden_for_non_admin(client):
     )
 
     assert response.status_code == 403
-    app.dependency_overrides.clear()
+
 
 
 def test_create_user_success_for_app_manager(client, monkeypatch):
@@ -88,7 +90,7 @@ def test_create_user_success_for_app_manager(client, monkeypatch):
         def rollback(self):
             return None
 
-    fake_created_user = SimpleNamespace()
+    fake_created_user = SimpleNamespace(id=99, username="newuser", profile=None)
     fake_created_user.to_object = lambda: UserInfo(
             id=99,
             username="newuser",
@@ -104,7 +106,7 @@ def test_create_user_success_for_app_manager(client, monkeypatch):
             contact="12345",
         )
 
-    app.dependency_overrides[AuthUtils.get_current_user] = override_user
+    monkeypatch.setitem(app.dependency_overrides, AuthUtils.get_current_user, override_user)
 
     monkeypatch.setattr(
         auth_router_module.User,
@@ -129,6 +131,10 @@ def test_create_user_success_for_app_manager(client, monkeypatch):
         lambda *args, **kwargs: None,
     )
 
+    sync = Mock()
+    monkeypatch.setattr(auth_router_module.UserAOIService, "sync", sync)
+    monkeypatch.setattr(auth_router_module.UserAOIService, "attach", lambda user: user)
+
     response = client.post(
         "/auth/create_user",
         json={
@@ -152,4 +158,8 @@ def test_create_user_success_for_app_manager(client, monkeypatch):
     assert data["isActive"] is True
     assert data["isVerified"] is True
 
-    app.dependency_overrides.clear()
+
+
+    sync.assert_called_once()
+    assert sync.call_args.kwargs["user_id"] == 99
+    assert sync.call_args.kwargs["username"] == "newuser"

@@ -17,7 +17,7 @@ from app.damapql.auth.dtypes import UserInfo
 from app.damapql.auth.models import User, Profile, Role, Department, Organization
 # from app.damapql.config_registry.aoi.service import UserAOIService
 from app.damapql.utils.crypto import CryptoUtils
-from app.damapql.settings import ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_MINUTES
+from app.damapql.dch_settings import ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_MINUTES
 
 JWT_SECRET_KEY = os.environ["JWT_SECRET_KEY"]
 JWT_REFRESH_SECRET_KEY = os.environ["JWT_REFRESH_SECRET_KEY"]
@@ -93,16 +93,27 @@ class AuthUtils:
                     detail="User not found",
                 )
 
-            # Lazy import breaks the circular dependency with config_registry
-            from app.damapql.config_registry.aoi.service import UserAOIService
-            return UserAOIService.attach(user)
+            # # Lazy import breaks the circular dependency with config_registry
+            # from app.damapql.config_registry.aoi.service import UserAOIService
+            # return UserAOIService.attach(user)
+            return user
 
-        except (ExpiredSignatureError, InvalidTokenError):
-            da_logger.error("Could not validate credentials")
+
+        except ExpiredSignatureError as exc:
+            da_logger.warning("JWT access token has expired.")
             raise HTTPException(
                 status_code=401,
-                detail="Could not validate credentials",
-            )
+                detail="Access token has expired.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+
+        except InvalidTokenError as exc:
+            da_logger.warning(f"JWT validation failed: {type(exc).__name__}")
+            raise HTTPException(
+                status_code=401,
+                detail="Could not validate credentials.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
 
     @classmethod
     def get_current_superuser(cls, user: Annotated[UserInfo, Depends(get_current_user)]) -> UserInfo:

@@ -18,13 +18,15 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selecti
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy_utils import ChoiceType
 
+import settings
 from app.damapql.dch.api_enum import AccessibilityType, DataModel, ModelType
 from app.damapql.dch.dtypes import (DBConnectionType, LayerAccessibilityType, LayerAccessibilityParams,
                                     DBAccessibilityParams, URLAccessibilityParams, MinioAccessibilityParams,
                                     S3AccessibilityParams, FileAccessibilityParams, LayerCategoryType, LayerInfoType,
                                     LayerQualityLevelType, MapInfoType, )
 from app.damapql.dch.utils.df_utils import ManageDataFrameUtils
-from app.damapql.settings import IS_LOCAL, MEDIA_BASE, DCH_DATA_DB_KEY
+from app.damapql.dch_settings import IS_LOCAL,  DCH_DATA_DB_KEY
+
 from app.damapql.utils.adapters.db import DBBase
 from app.damapql.utils.adapters.deps import ExternalEngineRegistry, get_minio_manager
 from app.damapql.utils.adapters.services.db_query import DBQuery
@@ -110,14 +112,12 @@ class DBConnection(DBBase):
         Resolves or auto-registers a DBConnection record in `dch_db_connection`
         from a configured key in `settings.DATABASES` (e.g. DCH_DATA_DB_KEY).
         """
-        from app.damapql.settings import DCH_DATA_DB_KEY
-        from settings import DATABASES
 
         target_key = db_key or DCH_DATA_DB_KEY
-        if target_key not in DATABASES:
+        if target_key not in settings.DATABASES.keys():
             raise KeyError(f"Database key '{target_key}' is not configured in settings.DATABASES.")
 
-        db_config = DATABASES[target_key]
+        db_config = settings.DATABASES[target_key]
         db_name = db_config["name"]
         host = "localhost" if os.environ.get("DATA_HOST") == db_config["host"] and IS_LOCAL else db_config["host"]
         con_name = cls.get_connection_name(db_name, host)
@@ -623,7 +623,8 @@ class LayerInfo(DBBase):
     uuid = Column(db.VARCHAR(40), nullable=False, unique=True)
     app_label = Column(db.VARCHAR(100), nullable=False, default="dch")
     title = Column(db.String, nullable=False)
-    layer_name = Column(db.VARCHAR(255), nullable=False, unique=True)
+    # layer_name = Column(db.VARCHAR(255), nullable=False, unique=True)
+    layer_name = Column(db.String(255), nullable=False, index=True)
 
     srid = Column(db.INTEGER, nullable=True)
     proj4 = Column(db.TEXT, nullable=True)

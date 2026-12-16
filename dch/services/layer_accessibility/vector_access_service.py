@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import geopandas as gpd
 import pyogrio
+
+from app.damapql import dch_settings
 from digitalarzengine.io.managers.minio_manager import MinioManager
 from digitalarzengine.utils.singletons import da_logger
 from fastapi import HTTPException
@@ -21,9 +23,9 @@ from pyproj import CRS, Transformer
 from shapely.geometry import box
 from sqlalchemy import Engine
 
-from app.damapql import settings
+
 from app.damapql.dch.models import LayerAccessibility, LayerInfo
-from app.damapql.settings import MEDIA_BASE
+from settings import MEDIA_DIR
 
 
 class VectorSourceFormat(str, Enum):
@@ -133,9 +135,9 @@ class VectorAccessService:
     @staticmethod
     def configure_vsis3(minio_manager: MinioManager) -> None:
         """Configures GDAL /vsis3/ environment variables for MinIO HTTP range requests."""
-        access_key = getattr(settings, "MINIO_ACCESS_KEY", None) or getattr(settings, "AWS_ACCESS_KEY_ID", "")
-        secret_key = getattr(settings, "MINIO_SECRET_KEY", None) or getattr(settings, "AWS_SECRET_ACCESS_KEY", "")
-        secure = bool(getattr(settings, "MINIO_SECURE", False))
+        access_key = getattr(dch_settings, "MINIO_ACCESS_KEY", None) or getattr(dch_settings, "AWS_ACCESS_KEY_ID", "")
+        secret_key = getattr(dch_settings, "MINIO_SECRET_KEY", None) or getattr(dch_settings, "AWS_SECRET_ACCESS_KEY", "")
+        secure = bool(getattr(dch_settings, "MINIO_SECURE", False))
 
         os.environ["AWS_ACCESS_KEY_ID"] = access_key
         os.environ["AWS_SECRET_ACCESS_KEY"] = secret_key
@@ -266,7 +268,7 @@ class VectorAccessService:
                 or getattr(params, "path_base", None) == "media_rel"
             )
             if is_media_rel:
-                media_root = Path(MEDIA_BASE).resolve()
+                media_root = Path(MEDIA_DIR).resolve()
                 rel_parts = [p for p in str(raw_fp).replace("\\", "/").split("/") if p and p != "."]
                 file_path = (media_root.joinpath(*rel_parts)).resolve()
                 if not file_path.is_relative_to(media_root):
@@ -376,9 +378,9 @@ class VectorAccessService:
             cls.configure_vsis3(minio_manager)
             vsi_uri = f"/vsis3/{bucket}/{object_name.lstrip('/')}"
 
-            access_key = getattr(settings, "MINIO_ACCESS_KEY", None) or getattr(settings, "AWS_ACCESS_KEY_ID", "")
-            secret_key = getattr(settings, "MINIO_SECRET_KEY", None) or getattr(settings, "AWS_SECRET_ACCESS_KEY", "")
-            secure = bool(getattr(settings, "MINIO_SECURE", False))
+            access_key = getattr(dch_settings, "MINIO_ACCESS_KEY", None) or getattr(dch_settings, "AWS_ACCESS_KEY_ID", "")
+            secret_key = getattr(dch_settings, "MINIO_SECRET_KEY", None) or getattr(dch_settings, "AWS_SECRET_ACCESS_KEY", "")
+            secure = bool(getattr(dch_settings, "MINIO_SECURE", False))
 
             return VectorTarget(
                 layer_uuid=info.uuid,

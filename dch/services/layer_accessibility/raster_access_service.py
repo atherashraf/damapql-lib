@@ -8,7 +8,7 @@ from digitalarzengine.io.managers.minio_manager import MinioManager
 from fastapi import HTTPException
 
 from app.damapql.dch.models import LayerInfo
-from app.damapql.settings import MEDIA_BASE
+from settings import MEDIA_DIR
 
 
 class RasterAccessService:
@@ -42,7 +42,7 @@ class RasterAccessService:
             or getattr(params, "path_base", None) == "media_rel"
         )
         if is_media_rel:
-            media_root = Path(MEDIA_BASE).resolve()
+            media_root = Path(MEDIA_DIR).resolve()
             rel_parts = [p for p in str(raw_fp).replace("\\", "/").split("/") if p and p != "."]
             file_path = (media_root.joinpath(*rel_parts)).resolve()
             if not file_path.is_relative_to(media_root):
