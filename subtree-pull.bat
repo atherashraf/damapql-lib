@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 
 set "REMOTE_NAME=damapql-lib"
-set "REMOTE_BRANCH=main_v1"
+set "REMOTE_BRANCH=main"
 set "SUBTREE_PREFIX=app/damapql"
 set "STASHED=0"
 
