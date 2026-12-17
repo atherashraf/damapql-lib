@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 
 set "REMOTE_NAME=damapql-lib"
 set "SUBTREE_PREFIX=app/damapql"
@@ -30,19 +30,6 @@ if /i "%ACTION%"=="pull" set "ACTION=pull"
 if /i "%ACTION%"=="push" set "ACTION=push"
 
 REM --------------------------------------------------
-REM Ask: branch name (default main)
-REM --------------------------------------------------
-
-set "REMOTE_BRANCH=main_v1"
-set /p "REMOTE_BRANCH=Branch name [main_v1]: "
-if "%REMOTE_BRANCH%"=="" set "REMOTE_BRANCH=main_v1"
-
-echo.
-echo Operation:  %ACTION%
-echo Branch:     %REMOTE_BRANCH%
-echo.
-
-REM --------------------------------------------------
 REM Locate and enter the Git repository root
 REM --------------------------------------------------
 
@@ -57,21 +44,6 @@ if not defined REPO_ROOT (
 
 pushd "%REPO_ROOT%"
 
-echo Repository: %REPO_ROOT%
-echo Subtree:    %SUBTREE_PREFIX%
-echo Remote:     %REMOTE_NAME%/%REMOTE_BRANCH%
-echo.
-
-REM --------------------------------------------------
-REM Validate subtree directory
-REM --------------------------------------------------
-
-if not exist "%SUBTREE_PREFIX%" (
-    echo ERROR: Subtree directory does not exist:
-    echo        %REPO_ROOT%\%SUBTREE_PREFIX%
-    goto failed_with_popd
-)
-
 REM --------------------------------------------------
 REM Validate remote
 REM --------------------------------------------------
@@ -85,6 +57,94 @@ if errorlevel 1 (
     echo git remote add %REMOTE_NAME% https://github.com/atherashraf/damapql-lib.git
     echo git fetch %REMOTE_NAME%
     echo.
+    goto failed_with_popd
+)
+
+REM --------------------------------------------------
+REM Fetch branch list from remote
+REM --------------------------------------------------
+
+echo.
+echo Fetching branch list from %REMOTE_NAME%...
+git ls-remote --heads "%REMOTE_NAME%" > "%TEMP%\damapql_branches.txt" 2>nul
+if errorlevel 1 (
+    echo ERROR: Could not read branches from remote "%REMOTE_NAME%".
+    goto failed_with_popd
+)
+
+set "BRANCH_COUNT=0"
+for /f "tokens=2" %%B in ('type "%TEMP%\damapql_branches.txt"') do (
+    set "REF=%%B"
+    set "NAME=!REF:refs/heads/=!"
+    set /a BRANCH_COUNT+=1
+    set "BRANCH_!BRANCH_COUNT!=!NAME!"
+)
+
+if "%BRANCH_COUNT%"=="0" (
+    echo ERROR: No branches found on remote "%REMOTE_NAME%".
+    goto failed_with_popd
+)
+
+REM --------------------------------------------------
+REM Show branch menu, default main_v1
+REM --------------------------------------------------
+
+echo.
+echo Available branches on %REMOTE_NAME%:
+echo.
+for /l %%I in (1,1,%BRANCH_COUNT%) do (
+    set "B=!BRANCH_%%I!"
+    if /i "!B!"=="main_v1" (
+        echo   [%%I] !B!  ^(default^)
+    ) else (
+        echo   [%%I] !B!
+    )
+)
+echo.
+
+:ask_branch
+set "REMOTE_BRANCH="
+set /p "REMOTE_BRANCH=Select branch number or name [main_v1]: "
+if "%REMOTE_BRANCH%"=="" set "REMOTE_BRANCH=main_v1"
+
+REM If the user typed a number, resolve it to the branch name
+set "IS_NUMBER=1"
+for /f "delims=0123456789" %%X in ("%REMOTE_BRANCH%") do set "IS_NUMBER=0"
+if "%IS_NUMBER%"=="1" (
+    if %REMOTE_BRANCH% GEQ 1 if %REMOTE_BRANCH% LEQ %BRANCH_COUNT% (
+        set "REMOTE_BRANCH=!BRANCH_%REMOTE_BRANCH%!"
+    ) else (
+        echo Invalid number. Enter 1-%BRANCH_COUNT% or a branch name.
+        goto ask_branch
+    )
+)
+
+REM Validate the chosen branch exists on the remote
+set "FOUND=0"
+for /l %%I in (1,1,%BRANCH_COUNT%) do (
+    if /i "!BRANCH_%%I!"=="%REMOTE_BRANCH%" set "FOUND=1"
+)
+if "%FOUND%"=="0" (
+    echo Branch "%REMOTE_BRANCH%" was not found on %REMOTE_NAME%.
+    goto ask_branch
+)
+
+echo.
+echo Operation:  %ACTION%
+echo Branch:     %REMOTE_BRANCH%
+echo.
+echo Repository: %REPO_ROOT%
+echo Subtree:    %SUBTREE_PREFIX%
+echo Remote:     %REMOTE_NAME%/%REMOTE_BRANCH%
+echo.
+
+REM --------------------------------------------------
+REM Validate subtree directory
+REM --------------------------------------------------
+
+if not exist "%SUBTREE_PREFIX%" (
+    echo ERROR: Subtree directory does not exist:
+    echo        %REPO_ROOT%\%SUBTREE_PREFIX%
     goto failed_with_popd
 )
 
