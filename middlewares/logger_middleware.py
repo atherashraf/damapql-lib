@@ -17,7 +17,9 @@ class LoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         start_time = time.time()
-        request_body = await request.body()
+        # PPMS requests can carry vouchers, photographs and location evidence.
+        private_ppms = "/wasa/ppms/" in request.url.path
+        request_body = b"{}" if private_ppms else await request.body()
 
         # Securely parse and mask sensitive fields
         body_text = ""
@@ -58,7 +60,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                 f"Status: {status_code} | Time: {process_time:.2f}ms"
             )
 
-        if self.log_response:
+        if self.log_response and not private_ppms:
             response_body = b""
             async for chunk in response.body_iterator:
                 response_body += chunk
