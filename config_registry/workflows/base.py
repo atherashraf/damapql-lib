@@ -78,22 +78,20 @@ class BaseWorkflowRegistry(BaseConfigRegistry["BaseWorkflowRegistry"]):
 
     @classmethod
     def get_workflow(
-        cls,
-        workflow_key: str,
-        session: Optional[Session] = None,
+            cls,
+            workflow_key: str,
+            session: Optional[Session] = None,
+            include_inactive: bool = False,
     ) -> Optional[WorkflowDefinition]:
-        # 1. Check DB-stored definitions first (created/edited in WorkflowDesigner)
         if session is not None:
             from app.damapql.config_registry.workflows.models import WorkflowDefinitionModel
-            record = (
-                session.query(WorkflowDefinitionModel)
-                .filter_by(workflow_key=workflow_key, is_active=True)
-                .first()
-            )
+            filters = {"workflow_key": workflow_key}
+            if not include_inactive:
+                filters["is_active"] = True
+            record = session.query(WorkflowDefinitionModel).filter_by(**filters).first()
             if record and record.definition_json:
                 return WorkflowDefinition(**record.definition_json)
 
-        # 2. Fallback to code-registered definitions
         impl = cls.get_implementation()
         for wf in impl.get_workflow_definitions():
             if wf.workflow_key == workflow_key:

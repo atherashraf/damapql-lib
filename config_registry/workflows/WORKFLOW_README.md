@@ -12,6 +12,9 @@ The workflow engine follows the same **Inversion of Control (IoC) / Plugin Patte
 * **Host Applications (e.g., GeoCad, WASA, LBDC)** define their own state transition graphs, access rules, required parameters, and execution hooks.
 * **Composition at Bootstrap**: Concrete workflow definitions are registered into DAMapQL's registry during FastAPI application bootstrap via `app_extension.py`.
 
+```shell
+python -m app.damapql.manage sync_schema --app_label config_registry
+```
 
 
 ---

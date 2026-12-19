@@ -143,11 +143,25 @@ def save_workflow_definition(
 )
 def get_workflow_definition(
     workflow_key: str,
+    include_inactive: bool = Query(True),
     session: Session = Depends(get_session),
     current_user: UserInfo = Depends(AuthUtils.get_current_user),
 ):
     """Returns registered states, page_access rules, badge colors, and transitions for UI rendering."""
     wf_def = BaseWorkflowRegistry.get_workflow(workflow_key, session=session)
+
+    # Allow opening inactive/draft DB definitions in WorkflowDesigner
+    if not wf_def and include_inactive:
+        record = (
+            session.query(WorkflowDefinitionModel)
+            .filter_by(workflow_key=workflow_key)
+            .first()
+        )
+        if record:
+            def_json = _val(record, "definition_json")
+            if def_json:
+                wf_def = WorkflowDefinition.model_validate(def_json)
+
     if not wf_def:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_key}' not found")
     return wf_def

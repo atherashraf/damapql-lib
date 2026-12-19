@@ -41,6 +41,9 @@ from ..config_registry import UserAOIService
 from ..dch.utils.df_utils import ManageDataFrameUtils
 from ..utils.adapters.model_utils import ModelUtils
 
+from app.damapql.config_registry.workflows.models import WorkflowDefinitionModel
+
+
 auth_router = APIRouter(tags=["auth"])
 
 INVALID_CREDENTIALS = "Incorrect username or password"
@@ -1521,5 +1524,94 @@ def get_user_aoi(
         geojson=UserAOIService.get_geojson(user_info),
     )
 
+
+@auth_router.delete("/delete_role/{role_name}")
+def delete_role(
+    role_name: str,
+    current_user: UserInfo = Depends(AuthUtils.get_current_user),
+):
+    if not current_user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only superuser can delete roles.",
+        )
+
+    normalized_name = role_name.strip().lower()
+    if not normalized_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Role name is required.",
+        )
+
+    with User.managed_session() as session:
+        role = (
+            session.query(Role)
+            .filter(Role.name == normalized_name)
+            .first()
+        )
+        if not role:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f'Role "{normalized_name}" not found.',
+            )
+
+        # 1. Check if role is referenced in any workflow definition (active or draft)
+        used_in_workflows: list[str] = []
+        wf_records = session.query(WorkflowDefinitionModel).all()
+        for wf in wf_records:
+            def_json = wf.definition_json or {}
+            wf_key = wf.workflow_key
+
+            in_states = any(
+                (st.get("owner_role") or "").strip().lower() == normalized_name
+                or normalized_name in [
+                    r.strip().lower() for r in (st.get("co_owner_roles") or [])
+                ]
+                for st in def_json.get("states", [])
+            )
+            in_transitions = any(
+                normalized_name in [
+                    r.strip().lower() for r in (tr.get("allowed_roles") or [])
+                ]
+                for tr in def_json.get("transitions", [])
+            )
+            in_page_access = any(
+                (pa.get("role") or "").strip().lower() == normalized_name
+                for pa in def_json.get("page_access", [])
+            )
+
+            if in_states or in_transitions or in_page_access:
+                used_in_workflows.append(wf_key)
+
+        if used_in_workflows:
+            wf_list = ", ".join(sorted(set(used_in_workflows)))
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f'Cannot delete role "{normalized_name}" because it is used in '
+                    f"workflow(s): {wf_list}."
+                ),
+            )
+
+        # 2. Check if any user currently has this role assigned
+        assigned_users_count = (
+            session.query(User)
+            .join(User.roles)
+            .filter(Role.id == role.id)
+            .count()
+        )
+        if assigned_users_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f'Cannot delete role "{normalized_name}" because it is assigned '
+                    f"to {assigned_users_count} user(s)."
+                ),
+            )
+
+        session.delete(role)
+        session.commit()
+
+    return {"detail": f'Role "{normalized_name}" deleted successfully.'}
 for route in auth_router.routes:
     route.include_in_schema = False
