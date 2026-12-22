@@ -119,6 +119,17 @@ def create_damapql_app(
     return app
 
 
+class PublicMedia(StaticFiles):
+    """Uploads that need a signed-in download are never served from the public folder."""
+
+    private_folders = ("ppms_uploads",)
+
+    def lookup_path(self, path: str):
+        if path.replace("\\", "/").lstrip("/").split("/", 1)[0] in self.private_folders:
+            return "", None
+        return super().lookup_path(path)
+
+
 def configure_media(
     app: FastAPI,
     media_dir: Path,
@@ -130,7 +141,7 @@ def configure_media(
 
     app.mount(
         "/media",
-        StaticFiles(directory=media_dir),
+        PublicMedia(directory=media_dir),
         name="media",
     )
 
