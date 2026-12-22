@@ -2,17 +2,21 @@
 DAMapQL workflow definition seeding and export commands
 
 Usage:
-    # Seed all workflows defined under app/plra/workflows/
+# Seed all workflows defined under app/plra/workflows/
     python -m app.damapql.manage insert_base_workflow --app_label plra
 
-    # Seed a single workflow module or key (e.g. green_parcel.py or green_parcel_workflow)
+ # Seed a single workflow module or key (e.g. green_parcel.py or green_parcel_workflow)
     python -m app.damapql.manage insert_base_workflow --app_label plra --workflow green_parcel
 
-    # Force overwrite existing DB definitions with code defaults
+# Force overwrite existing DB definitions with code defaults
     python -m app.damapql.manage insert_base_workflow --app_label plra --update true
 
-    # Export the active workflow to a Python module
-    python -m app.damapql.manage export_workflow_dict --output_path workflow_exports/green_parcel_export.py
+# Export the active workflow to a Python module
+   # Export your assessment workflow directly
+    python -m app.damapql.manage export_workflow_dict --workflow_key surveyor_practical_assessment --output_path workflow_exports/surveyor_practical_assessment.py
+
+    # Or omit --workflow_key to auto-select the only active workflow / list all active keys
+    python -m app.damapql.manage export_workflow_dict
 """
 # app/damapql/manage/workflow.py
 from __future__ import annotations
@@ -225,25 +229,46 @@ def insert_base_workflow(
 
 
 def export_workflow_dict(
-    workflow_key: str = "green_parcel_workflow",
+    workflow_key: str = "",
     output_path: str = "",
 ) -> None:
-    """Print the active workflow or write it to a new file, creating parent folders."""
+    """Print an active workflow or write it to a new file, creating parent folders."""
     from app.damapql.auth.models import User
     from app.damapql.config_registry.workflows.models import WorkflowDefinitionModel
 
-    workflow_key = workflow_key.strip()
-    constant = workflow_key.upper().replace("-", "_")
-    if not constant.isidentifier():
-        raise SystemExit(f"Cannot derive a Python constant from {workflow_key!r}.")
-
     model = WorkflowDefinitionModel
-    query = select(model.definition_json).where(
-        model.workflow_key == workflow_key,
-        model.is_active.is_(True),
-    )
     with User.managed_session() as session:
-        row = session.execute(query).one_or_none()
+        if not workflow_key.strip():
+            keys = (
+                session.execute(
+                    select(model.workflow_key)
+                    .where(model.is_active.is_(True))
+                    .order_by(model.workflow_key.asc())
+                )
+                .scalars()
+                .all()
+            )
+            if not keys:
+                raise SystemExit("No active database workflows found.")
+            if len(keys) > 1:
+                available = ", ".join(keys)
+                raise SystemExit(
+                    f"Please specify --workflow_key. Active workflows: {available}"
+                )
+            workflow_key = keys[0]
+        else:
+            workflow_key = workflow_key.strip()
+
+        constant = workflow_key.upper().replace("-", "_")
+        if not constant.isidentifier():
+            raise SystemExit(f"Cannot derive a Python constant from {workflow_key!r}.")
+
+        row = session.execute(
+            select(model.definition_json).where(
+                model.workflow_key == workflow_key,
+                model.is_active.is_(True),
+            )
+        ).one_or_none()
 
     if row is None:
         raise SystemExit(f"No active database workflow found for {workflow_key!r}.")

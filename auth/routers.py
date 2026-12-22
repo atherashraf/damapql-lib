@@ -844,9 +844,7 @@ def activate_account(
                 detail="User not found",
             )
 
-        if user.is_verified and user.is_active:
-            return {"message": "Account already activated"}
-
+        # Always set the new password and mark active/verified when a valid activation token is used
         user.password = CryptoUtils().encrypt_txt(password)
         user.is_verified = True
         user.is_active = True
