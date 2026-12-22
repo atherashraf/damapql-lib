@@ -628,7 +628,8 @@ class DBQuery:
         df = pd.DataFrame(rs.mappings().all())
 
         if df.empty:
-            return gpd.GeoDataFrame(columns=df.columns)
+            # Keep the geometry column and CRS, so an empty result still works as map data.
+            df = pd.DataFrame(columns=list(dict.fromkeys(rs.keys())))
 
         if geom_col in df.columns:
             def parse_geom(x):
