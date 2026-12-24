@@ -44,12 +44,17 @@ class MVTCache:
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     @staticmethod
+    def _layer_id(layer_uuid: str) -> str:
+        """One spelling per layer. The catalogue and its callers write identifiers with and without hyphens."""
+        return layer_uuid.replace("-", "").lower()
+
+    @staticmethod
     def _tile_key(layer_uuid: str, x: int, y: int, z: int, variant: str) -> str:
-        return f"{REDIS_NAMESPACE}:mvt:{layer_uuid}:{variant}:{z}:{x}:{y}"
+        return f"{REDIS_NAMESPACE}:mvt:{MVTCache._layer_id(layer_uuid)}:{variant}:{z}:{x}:{y}"
 
     @staticmethod
     def _lock_key(layer_uuid: str, x: int, y: int, z: int, variant: str) -> str:
-        return f"{REDIS_NAMESPACE}:lock:mvt:{layer_uuid}:{variant}:{z}:{x}:{y}"
+        return f"{REDIS_NAMESPACE}:lock:mvt:{MVTCache._layer_id(layer_uuid)}:{variant}:{z}:{x}:{y}"
 
     def get_cached_tile(self, layer_uuid: str, x: int, y: int, z: int, variant: str) -> bytes | None:
         key = self._tile_key(layer_uuid, x, y, z, variant)
@@ -111,7 +116,8 @@ class MVTCache:
 
     def clear_cache(self, layer_uuid: str | None = None) -> int:
         if layer_uuid:
-            patterns = (f"{REDIS_NAMESPACE}:mvt:{layer_uuid}:*", f"{REDIS_NAMESPACE}:lock:mvt:{layer_uuid}:*",)
+            layer = self._layer_id(layer_uuid)
+            patterns = (f"{REDIS_NAMESPACE}:mvt:{layer}:*", f"{REDIS_NAMESPACE}:lock:mvt:{layer}:*",)
         else:
             patterns = (f"{REDIS_NAMESPACE}:mvt:*", f"{REDIS_NAMESPACE}:lock:mvt:*",)
 
