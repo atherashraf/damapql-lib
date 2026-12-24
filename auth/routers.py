@@ -797,17 +797,9 @@ def get_user_list(
             # .filter(User.is_active.is_(True))
         )
 
-        if current_user.is_superuser:
+        # App managers may create and change these accounts, so they see them too.
+        if current_user.is_superuser or AuthUtils.has_role(current_user, "app_manager"):
             query = query.filter(User.is_superuser.is_(False))
-
-        elif AuthUtils.has_role(current_user, "app_manager"):
-            query = (
-                query.join(User.roles)
-                .filter(
-                    Role.name.in_(["data_editor", "data_reviewer"])
-                )
-                .distinct()
-            )
 
         else:
             raise HTTPException(
